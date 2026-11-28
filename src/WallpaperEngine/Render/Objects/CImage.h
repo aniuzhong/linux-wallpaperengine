@@ -153,6 +153,8 @@ private:
     std::vector<MaterialPassUniquePtr> m_virtualPassess = {};
 
     glm::vec4 m_pos = {};
+    /** 3D world depth of the layer; always 0 in orthographic scenes. */
+    float m_sceneZ = 0.0f;
     glm::vec3 m_sceneCenter = {};
     glm::vec2 m_size = {};
     /**

@@ -205,35 +205,9 @@ CImage::CImage (Wallpapers::CScene& scene, const Image& image) :
 	}
     }
 
-    glm::vec2 scaledSize = size * glm::vec2 (scale);
-
-    // calculate the center and shift from there
-    this->m_pos.x = origin.x - (scaledSize.x / 2);
-    this->m_pos.w = origin.y + (scaledSize.y / 2);
-    this->m_pos.z = origin.x + (scaledSize.x / 2);
-    this->m_pos.y = origin.y - (scaledSize.y / 2);
-
-    if (this->getImage ().alignment.find ("top") != std::string::npos) {
-	this->m_pos.y -= scaledSize.y / 2;
-	this->m_pos.w -= scaledSize.y / 2;
-    } else if (this->getImage ().alignment.find ("bottom") != std::string::npos) {
-	this->m_pos.y += scaledSize.y / 2;
-	this->m_pos.w += scaledSize.y / 2;
-    }
-
-    if (this->getImage ().alignment.find ("left") != std::string::npos) {
-	this->m_pos.x += scaledSize.x / 2;
-	this->m_pos.z += scaledSize.x / 2;
-    } else if (this->getImage ().alignment.find ("right") != std::string::npos) {
-	this->m_pos.x -= scaledSize.x / 2;
-	this->m_pos.z -= scaledSize.x / 2;
-    }
-
-    // wallpaper engine
-    this->m_pos.x -= scene_width / 2;
-    this->m_pos.y = scene_height / 2 - this->m_pos.y;
-    this->m_pos.z -= scene_width / 2;
-    this->m_pos.w = scene_height / 2 - this->m_pos.w;
+    // Keep the initial geometry in sync with the first rendered frame. In
+    // perspective scenes this also seeds the world-space depth (m_sceneZ).
+    this->updateScenePosition (origin, size, scale, scene_width, scene_height);
 
     // register both FBOs into the scene
     std::ostringstream nameA, nameB;
@@ -268,9 +242,10 @@ CImage::CImage (Wallpapers::CScene& scene, const Image& image) :
     }
 
     // build a list of vertices, these might need some change later (or maybe invert the camera)
-    GLfloat sceneSpacePosition[] = { this->m_pos.x, this->m_pos.y, 0.0f, this->m_pos.x, this->m_pos.w, 0.0f,
-				     this->m_pos.z, this->m_pos.y, 0.0f, this->m_pos.z, this->m_pos.y, 0.0f,
-				     this->m_pos.x, this->m_pos.w, 0.0f, this->m_pos.z, this->m_pos.w, 0.0f };
+    const GLfloat sceneZ = this->m_sceneZ;
+    GLfloat sceneSpacePosition[] = { this->m_pos.x, this->m_pos.y, sceneZ, this->m_pos.x, this->m_pos.w, sceneZ,
+				     this->m_pos.z, this->m_pos.y, sceneZ, this->m_pos.z, this->m_pos.y, sceneZ,
+				     this->m_pos.x, this->m_pos.w, sceneZ, this->m_pos.z, this->m_pos.w, sceneZ };
 
     float width = 1.0f;
     float height = 1.0f;
@@ -334,8 +309,11 @@ CImage::CImage (Wallpapers::CScene& scene, const Image& image) :
 
     GLfloat texcoordCopy[] = { x, height, x, y, width, height, width, height, x, y, width, y };
 
-    GLfloat copySpacePosition[] = { realX,     realHeight, 0.0f, realX, realY, 0.0f, realWidth, realHeight, 0.0f,
-				    realWidth, realHeight, 0.0f, realX, realY, 0.0f, realWidth, realY,      0.0f };
+    // Passthrough copies use scene-space positions; regular copies stay in
+    // the layer's local ortho plane.
+    const GLfloat copyZ = this->getImage ().model->passthrough ? this->m_sceneZ : 0.0f;
+    GLfloat copySpacePosition[] = { realX,     realHeight, copyZ, realX, realY, copyZ, realWidth, realHeight, copyZ,
+				    realWidth, realHeight, copyZ, realX, realY, copyZ, realWidth, realY,      copyZ };
 
     GLfloat texcoordPass[] = { 0.0f, 1.0f, 0.0f, 0.0f, 1.0f, 1.0f, 1.0f, 1.0f, 0.0f, 0.0f, 1.0f, 0.0f };
 
@@ -368,7 +346,7 @@ CImage::CImage (Wallpapers::CScene& scene, const Image& image) :
 
     // compute the center of the image in scene space for rotation
     this->m_sceneCenter
-	= glm::vec3 ((this->m_pos.x + this->m_pos.z) / 2.0f, (this->m_pos.y + this->m_pos.w) / 2.0f, 0.0f);
+	= glm::vec3 ((this->m_pos.x + this->m_pos.z) / 2.0f, (this->m_pos.y + this->m_pos.w) / 2.0f, this->m_sceneZ);
 
     this->m_modelViewProjectionScreen
 	= this->getScene ().getCamera ().getProjection () * this->getScene ().getCamera ().getLookAt ();
@@ -1241,12 +1219,19 @@ void CImage::updateScenePosition (
     this->m_pos.z = origin.x + (scaledSize.x / 2.0f);
     this->m_pos.y = origin.y - (scaledSize.y / 2.0f);
 
+    const bool isOrthogonal = this->getScene ().getCamera ().isOrthogonal ();
+
+    // Alignment moves the rect relative to its authored origin. 2D scenes use
+    // the Y-down authoring convention before the compositor flips them; 3D
+    // scenes stay Y-up, matching CText's anchor handling.
+    const float yAlignment = isOrthogonal ? -1.0f : 1.0f;
+
     if (this->getImage ().alignment.find ("top") != std::string::npos) {
-	this->m_pos.y -= scaledSize.y / 2.0f;
-	this->m_pos.w -= scaledSize.y / 2.0f;
+	this->m_pos.y += yAlignment * scaledSize.y / 2.0f;
+	this->m_pos.w += yAlignment * scaledSize.y / 2.0f;
     } else if (this->getImage ().alignment.find ("bottom") != std::string::npos) {
-	this->m_pos.y += scaledSize.y / 2.0f;
-	this->m_pos.w += scaledSize.y / 2.0f;
+	this->m_pos.y -= yAlignment * scaledSize.y / 2.0f;
+	this->m_pos.w -= yAlignment * scaledSize.y / 2.0f;
     }
 
     if (this->getImage ().alignment.find ("left") != std::string::npos) {
@@ -1257,6 +1242,15 @@ void CImage::updateScenePosition (
 	this->m_pos.z -= scaledSize.x / 2.0f;
     }
 
+    // Perspective scenes author layer origins in world units (see CText::render).
+    // Keep the Y-up rect and its depth; only the 2D compositor shifts the rect
+    // into scene-pixel centered space below.
+    this->m_sceneZ = isOrthogonal ? 0.0f : origin.z;
+
+    if (!isOrthogonal) {
+	return;
+    }
+
     this->m_pos.x -= sceneWidth / 2.0f;
     this->m_pos.y = sceneHeight / 2.0f - this->m_pos.y;
     this->m_pos.z -= sceneWidth / 2.0f;
@@ -1264,9 +1258,10 @@ void CImage::updateScenePosition (
 }
 
 void CImage::uploadGeometryBuffers (const glm::vec2& size) {
-    GLfloat sceneSpacePosition[] = { this->m_pos.x, this->m_pos.y, 0.0f, this->m_pos.x, this->m_pos.w, 0.0f,
-				     this->m_pos.z, this->m_pos.y, 0.0f, this->m_pos.z, this->m_pos.y, 0.0f,
-				     this->m_pos.x, this->m_pos.w, 0.0f, this->m_pos.z, this->m_pos.w, 0.0f };
+    const GLfloat sceneZ = this->m_sceneZ;
+    GLfloat sceneSpacePosition[] = { this->m_pos.x, this->m_pos.y, sceneZ, this->m_pos.x, this->m_pos.w, sceneZ,
+				     this->m_pos.z, this->m_pos.y, sceneZ, this->m_pos.z, this->m_pos.y, sceneZ,
+				     this->m_pos.x, this->m_pos.w, sceneZ, this->m_pos.z, this->m_pos.w, sceneZ };
 
     float width = 1.0f;
     float height = 1.0f;
@@ -1303,8 +1298,9 @@ void CImage::uploadGeometryBuffers (const glm::vec2& size) {
     }
 
     GLfloat texcoordCopy[] = { x, height, x, y, width, height, width, height, x, y, width, y };
-    GLfloat copySpacePosition[] = { realX,     realHeight, 0.0f, realX, realY, 0.0f, realWidth, realHeight, 0.0f,
-				    realWidth, realHeight, 0.0f, realX, realY, 0.0f, realWidth, realY,      0.0f };
+    const GLfloat copyZ = this->getImage ().model->passthrough ? this->m_sceneZ : 0.0f;
+    GLfloat copySpacePosition[] = { realX,     realHeight, copyZ, realX, realY, copyZ, realWidth, realHeight, copyZ,
+				    realWidth, realHeight, copyZ, realX, realY, copyZ, realWidth, realY,      copyZ };
 
     glBindBuffer (GL_ARRAY_BUFFER, this->m_sceneSpacePosition);
     glBufferData (GL_ARRAY_BUFFER, sizeof (sceneSpacePosition), sceneSpacePosition, GL_DYNAMIC_DRAW);
@@ -1314,7 +1310,7 @@ void CImage::uploadGeometryBuffers (const glm::vec2& size) {
     glBufferData (GL_ARRAY_BUFFER, sizeof (texcoordCopy), texcoordCopy, GL_DYNAMIC_DRAW);
 
     this->m_sceneCenter
-	= glm::vec3 ((this->m_pos.x + this->m_pos.z) / 2.0f, (this->m_pos.y + this->m_pos.w) / 2.0f, 0.0f);
+	= glm::vec3 ((this->m_pos.x + this->m_pos.z) / 2.0f, (this->m_pos.y + this->m_pos.w) / 2.0f, this->m_sceneZ);
     this->m_modelViewProjectionCopy = this->getImage ().model->passthrough
 	? this->m_modelViewProjectionScreen
 	: glm::ortho<float> (0.0, size.x, 0.0, size.y);
@@ -1383,7 +1379,13 @@ void CImage::updateScreenSpacePosition () {
     // Local layer pixels (origin top-left, 0..m_size) to clip space. Inverting this
     // gives both the precise hit test and CursorEvent.localPosition, including
     // rotation, scale and parallax.
-    glm::mat4 localToWorld = glm::translate (glm::mat4 (1.0f), glm::vec3 (this->m_pos.x, this->m_pos.y, 0.0f));
+    //
+    // Both paths anchor local (0,0) at the rect's top-left and scale Y down.
+    // The 2D compositor's Y flip stores that edge in m_pos.y; a 3D world rect
+    // is already Y-up and stores it in m_pos.w.
+    const bool perspective = !this->getScene ().getCamera ().isOrthogonal ();
+    const float topY = perspective ? this->m_pos.w : this->m_pos.y;
+    glm::mat4 localToWorld = glm::translate (glm::mat4 (1.0f), glm::vec3 (this->m_pos.x, topY, this->m_sceneZ));
     localToWorld = glm::scale (localToWorld, glm::vec3 (transform.scale.x, -transform.scale.y, 1.0f));
     this->m_localToScreen = mvp * localToWorld;
     this->m_screenToLocal = glm::inverse (this->m_localToScreen);
