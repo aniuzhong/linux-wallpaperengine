@@ -47,13 +47,15 @@ public:
     void queuePacket (AVPacket* pkt);
 
     /**
-     * Gets the next packet in the queue
+     * Moves the next queued packet into m_decodePacket.
      *
-     * WARNING: BLOCKS UNTIL SOME DATA IS READ FROM IT
+     * This never sleeps: it runs on the SDL audio thread while the driver's
+     * stream-list mutex is held, so the render thread must never wait for a
+     * packet here (removeStream() would block with it).
      *
-     * @return
+     * @return true if a packet was moved to m_decodePacket
      */
-    void dequeuePacket ();
+    bool dequeuePacket ();
 
     /**
      * @return The audio context in use for this audio stream
@@ -197,10 +199,6 @@ private:
 
     /** The packet used while decoding this stream */
     AVPacket* m_decodePacket = nullptr;
-    /** Remaining bytes of the packet currently owned by the decoder.
-     *  This must be per-stream: a static value made concurrent streams consume
-     *  each other's packet accounting and feed invalid packets to FFmpeg. */
-    std::atomic<int> m_audioPacketSize = 0;
     /** The AV frame used while decoding this stream */
     AVFrame* m_decodeFrame = nullptr;
 
@@ -213,12 +211,11 @@ private:
 #else
 	AVFifo* packetList = nullptr;
 #endif
-	int nb_packets = 0;
+	std::atomic<int> nb_packets = 0;
 	size_t size = 0;
 	int64_t duration = 0;
 	SDL_mutex* mutex = nullptr;
 	SDL_cond* wait = nullptr;
-	SDL_cond* cond = nullptr;
     }* m_queue {};
 
     SDL_Thread* m_audioThread = nullptr;

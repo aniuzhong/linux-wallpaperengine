@@ -1,5 +1,6 @@
 #include "AudioStream.h"
 #include "WallpaperEngine/Logging/Log.h"
+#include <algorithm>
 #include <cassert>
 #include <cmath>
 #include <iostream>
@@ -173,13 +174,16 @@ AudioStream::~AudioStream () {
 
     this->m_audioThread = nullptr;
 
-    if (this->m_queue != nullptr) {
-	// wait for any in-flight audio buffers to be done, bounded so shutdown
-	// never hangs waiting for a signal that can no longer arrive (the audio
-	// callback stops signalling once the stream is no longer initialized)
-	SDL_LockMutex (this->m_queue->mutex);
-	SDL_CondWaitTimeout (this->m_queue->wait, this->m_queue->mutex, 100);
-	SDL_UnlockMutex (this->m_queue->mutex);
+    // No queue wait here: SDLAudioDriver::removeStream() has already waited for
+    // the audio callback to leave this stream, and the reader thread is gone.
+    // Waiting on the "buffer consumed" condition used to block up to 100 ms per
+    // destroyed stream whenever the callback no longer signalled it, which was
+    // audible as a hitch every time a one-shot sound was stopped.
+
+    // Drop packets that were queued but never decoded (automute, early stop or
+    // a one-shot that was replaced before the callback drained it).
+    while (this->m_queue != nullptr && this->dequeuePacket ()) {
+	av_packet_unref (this->m_decodePacket);
     }
 
     if (this->m_swrctx != nullptr && swr_is_initialized (this->m_swrctx) == true) {
@@ -201,6 +205,15 @@ AudioStream::~AudioStream () {
 #else
 	av_fifo_freep2 (&this->m_queue->packetList);
 #endif /* FF_API_FIFO_OLD_API */
+    }
+
+    if (this->m_queue != nullptr) {
+	if (this->m_queue->mutex != nullptr) {
+	    SDL_DestroyMutex (this->m_queue->mutex);
+	}
+	if (this->m_queue->wait != nullptr) {
+	    SDL_DestroyCond (this->m_queue->wait);
+	}
     }
 
     delete this->m_queue;
@@ -353,7 +366,6 @@ void AudioStream::initialize () {
 
     // setup the queue information
     this->m_queue->mutex = SDL_CreateMutex ();
-    this->m_queue->cond = SDL_CreateCond ();
     this->m_queue->wait = SDL_CreateCond ();
 
     this->m_decodeFrame = av_frame_alloc ();
@@ -415,20 +427,23 @@ bool AudioStream::doQueue (AVPacket* pkt) {
 #endif
 
     this->m_queue->nb_packets++;
-    this->m_queue->size += entry.packet->size + sizeof (entry);
+    this->m_queue->size += std::max (entry.packet->size, 0) + sizeof (entry);
     this->m_queue->duration += entry.packet->duration;
-
-    SDL_CondSignal (this->m_queue->cond);
 
     return true;
 }
 
-void AudioStream::dequeuePacket () {
+bool AudioStream::dequeuePacket () {
     MyAVPacketList entry {};
+    bool gotPacket = false;
 
     SDL_LockMutex (this->m_queue->mutex);
 
-    while (this->m_audioContext.getApplicationContext ().state.general.keepRunning && !this->m_stopped) {
+    // Always try the queue first. When the reader reached EOF it marks the
+    // stream finished, but the packets it queued before EOF still have to be
+    // decoded: checking m_finished before reading would leave them stuck in
+    // the FIFO forever and make decodeFrame spin on an "empty" stream.
+    for (;;) {
 #if FF_API_FIFO_OLD_API
 	int ret = -1;
 
@@ -442,21 +457,32 @@ void AudioStream::dequeuePacket () {
 	// enough data available, read it
 	if (ret >= 0) {
 	    this->m_queue->nb_packets--;
-	    this->m_queue->size -= entry.packet->size + sizeof (entry);
+	    this->m_queue->size -= std::max (entry.packet->size, 0) + sizeof (entry);
 	    this->m_queue->duration -= entry.packet->duration;
+
+	    if (entry.packet->size <= 0) {
+		// malformed entry: dropping it keeps the decode loop bounded
+		// instead of feeding the decoder an impossible packet forever
+		av_packet_free (&entry.packet);
+		continue;
+	    }
 
 	    // move the reference and free the old one
 	    av_packet_move_ref (this->m_decodePacket, entry.packet);
 	    av_packet_free (&entry.packet);
+	    gotPacket = true;
 	    break;
 	}
 
-	// make the thread wait if nothing was available, but bound the wait so that
-	// the loop can re-check keepRunning when the reader thread is gone
-	SDL_CondWaitTimeout (this->m_queue->cond, this->m_queue->mutex, 50);
+	// Nothing queued right now. Never sleep here: the audio callback runs
+	// with the driver's stream-list mutex held, so a wait would stall the
+	// render thread in removeStream().
+	break;
     }
 
     SDL_UnlockMutex (this->m_queue->mutex);
+
+    return gotPacket;
 }
 
 AVCodecContext* AudioStream::getContext () const { return this->m_context; }
@@ -477,7 +503,7 @@ SDL_cond* AudioStream::getWaitCondition () const { return this->m_queue->wait; }
 
 size_t AudioStream::getQueueSize () const { return this->m_queue->size; }
 
-int AudioStream::getQueuePacketCount () const { return this->m_queue->nb_packets; }
+int AudioStream::getQueuePacketCount () const { return this->m_queue->nb_packets.load (); }
 
 AVRational AudioStream::getTimeBase () const {
     if (this->m_audioStream == NO_AUDIO_STREAM) {
@@ -489,7 +515,7 @@ AVRational AudioStream::getTimeBase () const {
 
 int64_t AudioStream::getQueueDuration () const { return this->m_queue->duration; }
 
-bool AudioStream::isQueueEmpty () const { return this->m_queue->nb_packets == 0; }
+bool AudioStream::isQueueEmpty () const { return this->m_queue->nb_packets.load () == 0; }
 
 SDL_mutex* AudioStream::getMutex () const { return this->m_queue->mutex; }
 
@@ -499,7 +525,6 @@ void AudioStream::stop () {
     }
 
     // stop the threads running
-    this->m_audioPacketSize = 0;
     this->m_stopped = true;
     this->m_initialized = false;
     this->m_finished = true;
@@ -508,7 +533,6 @@ void AudioStream::stop () {
     // it under this mutex, and the reader thread may be sleeping on it too)
     if (this->m_queue != nullptr) {
 	SDL_LockMutex (this->m_queue->mutex);
-	SDL_CondBroadcast (this->m_queue->cond);
 	SDL_CondBroadcast (this->m_queue->wait);
 	SDL_UnlockMutex (this->m_queue->mutex);
     }
@@ -657,56 +681,71 @@ int AudioStream::resampleAudio (uint8_t* out_buf, const int out_size) {
 }
 
 int AudioStream::decodeFrame (uint8_t* audioBuffer, const int bufferSize) {
-
-    // block until there's any data in the buffers
     while (this->m_audioContext.getApplicationContext ().state.general.keepRunning && !this->m_stopped
 	   && this->isInitialized ()) {
-	while (this->m_audioPacketSize > 0 && this->isInitialized ()
-	       && this->m_audioContext.getApplicationContext ().state.general.keepRunning) {
-	    int got_frame = 0;
-	    int ret = avcodec_receive_frame (this->getContext (), this->m_decodeFrame);
+	int ret = avcodec_receive_frame (this->getContext (), this->m_decodeFrame);
+
+	if (ret == 0) {
+	    const int dataSize = this->resampleAudio (audioBuffer, bufferSize);
+
+	    if (dataSize > 0) {
+		return dataSize;
+	    }
+	    if (dataSize == 0) {
+		// nothing usable in this frame, try the next one
+		continue;
+	    }
+
+	    return -1;
+	}
+
+	if (ret == AVERROR_EOF) {
+	    // The decoder is empty and the reader already reached EOF.
+	    break;
+	}
+
+	if (ret != AVERROR (EAGAIN)) {
+	    return -1;
+	}
+
+	// The decoder needs more input. This runs on the SDL audio thread while
+	// SDLAudioDriver holds its stream-list mutex, so never wait here: a
+	// blocking dequeue would also block removeStream() on the render thread.
+	if (this->m_decodePacket->size > 0) {
+	    ret = avcodec_send_packet (this->getContext (), this->m_decodePacket);
 
 	    if (ret == 0) {
-		got_frame = 1;
+		av_packet_unref (this->m_decodePacket);
+		continue;
 	    }
 	    if (ret == AVERROR (EAGAIN)) {
-		ret = 0;
-	    }
-	    if (ret == 0) {
-		ret = avcodec_send_packet (this->getContext (), this->m_decodePacket);
-	    }
-	    if (ret < 0 && ret != AVERROR (EAGAIN)) {
-		return -1;
+		// The decoder still has frames buffered; retry after receiving them.
+		continue;
 	    }
 
-	    if (this->m_decodePacket->size < 0) {
-		// if error, skip frame
-		this->m_audioPacketSize = 0;
+	    return -1;
+	}
+
+	if (!this->dequeuePacket ()) {
+	    // No packet right now. The reader is just behind, so let the next
+	    // callback retry instead of sleeping while holding the driver lock.
+	    if (!this->m_finished.load ()) {
 		break;
 	    }
 
-	    this->m_audioPacketSize -= this->m_decodePacket->size;
-	    int data_size = 0;
+	    // The reader is gone. Send a flush packet so frames the decoder still
+	    // buffers (for example the tail of a one-shot sound) are not lost.
+	    ret = avcodec_send_packet (this->getContext (), nullptr);
 
-	    if (got_frame) {
-		// audio resampling
-		data_size = this->resampleAudio (audioBuffer, bufferSize);
-	    }
-	    if (data_size <= 0) {
-		// no data found, keep waiting
+	    if (ret == 0 || ret == AVERROR (EAGAIN)) {
 		continue;
 	    }
-	    // some data was found
-	    return data_size;
+	    if (ret == AVERROR_EOF) {
+		break;
+	    }
+
+	    return -1;
 	}
-
-	if (this->m_decodePacket->data) {
-	    av_packet_unref (this->m_decodePacket);
-	}
-
-	this->dequeuePacket ();
-
-	this->m_audioPacketSize = this->m_decodePacket->size;
     }
 
     return 0;
