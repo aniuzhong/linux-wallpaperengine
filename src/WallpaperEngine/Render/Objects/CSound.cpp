@@ -29,13 +29,13 @@ void CSound::createStreams () {
 
 	// a single broken audio stream must not kill the whole wallpaper
 	try {
-	    stream = new Audio::AudioStream (this->getScene ().getAudioContext (), this->getAssetLocator ().read (cur));
+	    stream = new Audio::AudioStream (
+		this->getScene ().getAudioContext (), this->getAssetLocator ().read (cur), this->m_repeat
+	    );
 	} catch (const std::exception& e) {
 	    sLog.error ("Cannot initialize audio stream ", cur, ": ", e.what ());
 	    continue;
 	}
-
-	stream->setRepeat (this->m_repeat);
 
 	// add the stream to the context so it can be played
 	this->m_audioStreams.insert_or_assign (this->getScene ().getAudioContext ().addStream (stream), stream);

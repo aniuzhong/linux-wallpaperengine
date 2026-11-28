@@ -39,12 +39,22 @@ using namespace WallpaperEngine::FileSystem;
  */
 class AudioStream {
 public:
-    AudioStream (AudioContext& context, const std::string& filename);
-    AudioStream (AudioContext& context, const ReadStreamSharedPtr& buffer);
+    AudioStream (AudioContext& context, const std::string& filename, bool repeat = false);
+    AudioStream (AudioContext& context, const ReadStreamSharedPtr& buffer, bool repeat = false);
     AudioStream (AudioContext& audioContext, AVCodecContext* context);
     ~AudioStream ();
 
     void queuePacket (AVPacket* pkt);
+
+    /**
+     * Flushes the decoder's buffered state.
+     *
+     * The reader thread calls this after seeking a looping stream. Playback
+     * decodes on the SDL audio thread, so both paths must take the decoder
+     * mutex: avcodec_flush_buffers() is not safe concurrently with
+     * avcodec_send_packet()/avcodec_receive_frame() on the same context.
+     */
+    void flushDecoder ();
 
     /**
      * Moves the next queued packet into m_decodePacket.
@@ -182,8 +192,8 @@ private:
     std::atomic<bool> m_stopped = false;
     /** Set when a non-repeating stream reaches EOF and its reader exits. */
     std::atomic<bool> m_finished = false;
-    /** Repeat enabled? */
-    bool m_repeat = false;
+    /** Repeat enabled? Set before the reader thread starts. */
+    std::atomic<bool> m_repeat = false;
     /** The codec context that contains the original audio format information */
     AVCodecContext* m_context = nullptr;
     /** The format context that controls how data is read off the file */
@@ -201,6 +211,9 @@ private:
     AVPacket* m_decodePacket = nullptr;
     /** The AV frame used while decoding this stream */
     AVFrame* m_decodeFrame = nullptr;
+    /** Serializes decoder usage between the audio callback and the reader's
+     *  loop-seek flush. */
+    SDL_mutex* m_decoderMutex = nullptr;
 
     /**
      * Packet queue information

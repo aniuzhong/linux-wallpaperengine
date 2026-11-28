@@ -9,6 +9,18 @@
 
 using namespace WallpaperEngine::Audio;
 
+namespace {
+struct SDLMutexGuard {
+    explicit SDLMutexGuard (SDL_mutex* mutex) : m_mutex (mutex) { SDL_LockMutex (this->m_mutex); }
+    ~SDLMutexGuard () { SDL_UnlockMutex (this->m_mutex); }
+    SDLMutexGuard (const SDLMutexGuard&) = delete;
+    SDLMutexGuard& operator= (const SDLMutexGuard&) = delete;
+
+private:
+    SDL_mutex* m_mutex;
+};
+} // namespace
+
 int audio_read_thread (void* arg) {
     SDL_mutex* waitMutex = SDL_CreateMutex ();
     auto* stream = static_cast<AudioStream*> (arg);
@@ -41,7 +53,7 @@ int audio_read_thread (void* arg) {
 
 	    // seek to the beginning of the file again for looping playback
 	    avformat_seek_file (stream->getFormatContext (), stream->getAudioStream (), 0, 0, 0, ~AVSEEK_FLAG_FRAME);
-	    avcodec_flush_buffers (stream->getContext ());
+	    stream->flushDecoder ();
 	    ret = 0;
 	    continue;
 	}
@@ -130,11 +142,13 @@ int64_t audio_seek_data_callback (void* streamarg, int64_t offset, int whence) {
     return position >= 0 ? static_cast<int64_t> (position) : AVERROR (EIO);
 }
 
-AudioStream::AudioStream (AudioContext& context, const std::string& filename) : m_audioContext (context) {
+AudioStream::AudioStream (AudioContext& context, const std::string& filename, const bool repeat) :
+    m_audioContext (context), m_repeat (repeat) {
     this->loadCustomContent (filename.c_str ());
 }
 
-AudioStream::AudioStream (AudioContext& context, const ReadStreamSharedPtr& buffer) : m_audioContext (context) {
+AudioStream::AudioStream (AudioContext& context, const ReadStreamSharedPtr& buffer, const bool repeat) :
+    m_audioContext (context), m_repeat (repeat) {
     // setup a custom context first
     this->m_formatContext = avformat_alloc_context ();
 
@@ -214,6 +228,11 @@ AudioStream::~AudioStream () {
 	if (this->m_queue->wait != nullptr) {
 	    SDL_DestroyCond (this->m_queue->wait);
 	}
+    }
+
+    if (this->m_decoderMutex != nullptr) {
+	SDL_DestroyMutex (this->m_decoderMutex);
+	this->m_decoderMutex = nullptr;
     }
 
     delete this->m_queue;
@@ -367,6 +386,11 @@ void AudioStream::initialize () {
     // setup the queue information
     this->m_queue->mutex = SDL_CreateMutex ();
     this->m_queue->wait = SDL_CreateCond ();
+    this->m_decoderMutex = SDL_CreateMutex ();
+
+    if (this->m_decoderMutex == nullptr) {
+	sLog.exception ("Cannot create decoder mutex for audio stream");
+    }
 
     this->m_decodeFrame = av_frame_alloc ();
     this->m_decodePacket = av_packet_alloc ();
@@ -495,7 +519,26 @@ bool AudioStream::isInitialized () const { return this->m_initialized.load (); }
 
 void AudioStream::setRepeat (const bool newRepeat) { this->m_repeat = newRepeat; }
 
-bool AudioStream::isRepeat () const { return this->m_repeat; }
+bool AudioStream::isRepeat () const { return this->m_repeat.load (); }
+
+void AudioStream::flushDecoder () {
+    if (this->m_decoderMutex == nullptr || this->m_context == nullptr) {
+	return;
+    }
+
+    SDL_LockMutex (this->m_decoderMutex);
+
+    // Discard frames buffered for the old playback position and drop a packet
+    // that was dequeued but not accepted by the decoder yet. Otherwise the
+    // next callback would feed pre-seek data into the flushed decoder.
+    avcodec_flush_buffers (this->m_context);
+
+    if (this->m_decodePacket != nullptr) {
+	av_packet_unref (this->m_decodePacket);
+    }
+
+    SDL_UnlockMutex (this->m_decoderMutex);
+}
 
 ReadStreamSharedPtr& AudioStream::getBuffer () { return this->m_buffer; }
 
@@ -681,6 +724,8 @@ int AudioStream::resampleAudio (uint8_t* out_buf, const int out_size) {
 }
 
 int AudioStream::decodeFrame (uint8_t* audioBuffer, const int bufferSize) {
+    const SDLMutexGuard decoderLock (this->m_decoderMutex);
+
     while (this->m_audioContext.getApplicationContext ().state.general.keepRunning && !this->m_stopped
 	   && this->isInitialized ()) {
 	int ret = avcodec_receive_frame (this->getContext (), this->m_decodeFrame);
