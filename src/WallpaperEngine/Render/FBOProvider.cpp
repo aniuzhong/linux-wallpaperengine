@@ -1,4 +1,6 @@
 #include "FBOProvider.h"
+#include <algorithm>
+#include <cctype>
 #include <gmpxx.h>
 
 using namespace WallpaperEngine::Render;
@@ -6,12 +8,31 @@ using namespace WallpaperEngine::Data::Model;
 
 FBOProvider::FBOProvider (const FBOProvider* parent) : m_parent (parent) { }
 
+namespace {
+/**
+ * Effect files declare their fbos with a format string ("rgba8888" being the
+ * default). Float targets need a renderable float texture; everything else
+ * keeps the historical 8-bit format.
+ */
+TextureFormat fboFormatFromString (const std::string& format) {
+    std::string lowered = format;
+
+    std::ranges::transform (lowered, lowered.begin (), [] (unsigned char character) {
+	return static_cast<char> (std::tolower (character));
+    });
+
+    if (lowered == "rgba16161616f" || lowered == "rgba16f" || lowered == "rgba1616f") {
+	return TextureFormat_RGBA16161616f;
+    }
+
+    return TextureFormat_ARGB8888;
+}
+}
+
 std::shared_ptr<CFBO> FBOProvider::create (const FBO& base, uint32_t flags, const glm::vec2 size) {
     return this->m_fbos[base.name] = std::make_shared<CFBO> (
-	       base.name,
-	       // TODO: PROPERLY DETERMINE FBO FORMAT BASED ON THE STRING
-	       TextureFormat_ARGB8888, flags, base.scale, size.x / base.scale, size.y / base.scale, size.x / base.scale,
-	       size.y / base.scale
+	       base.name, fboFormatFromString (base.format), flags, base.scale, size.x / base.scale,
+	       size.y / base.scale, size.x / base.scale, size.y / base.scale
 	   );
 }
 
@@ -20,8 +41,7 @@ std::shared_ptr<CFBO> FBOProvider::create (
     glm::vec2 textureSize, bool withDepthBuffer
 ) {
     return this->m_fbos[name] = std::make_shared<CFBO> (
-	       name, TextureFormat_ARGB8888, flags, scale, realSize.x, realSize.y, textureSize.x, textureSize.y,
-	       withDepthBuffer
+	       name, format, flags, scale, realSize.x, realSize.y, textureSize.x, textureSize.y, withDepthBuffer
 	   );
 }
 
