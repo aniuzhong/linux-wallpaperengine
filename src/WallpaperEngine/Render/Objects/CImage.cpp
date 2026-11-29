@@ -194,16 +194,23 @@ CImage::CImage (Wallpapers::CScene& scene, const Image& image) :
     // pass upscale a tiny buffer over the whole scene and blur it.
     this->m_fboSize = size;
 
+    const auto sceneFBO = scene.getFBO ();
+
     // Layers that render nothing keep the projection-sized FBOs to avoid
     // allocating full-resolution buffers for nothing.
     if (this->getImage ().model->fullscreen && !this->rendersNothing ()) {
-	if (const auto sceneFBO = scene.getFBO (); sceneFBO != nullptr) {
+	if (sceneFBO != nullptr) {
 	    this->m_fboSize = {
 		static_cast<float> (sceneFBO->getRealWidth ()),
 		static_cast<float> (sceneFBO->getRealHeight ()),
 	    };
 	}
     }
+
+    // HDR scenes render into a float target. The layer composite must use the
+    // same precision or the base pass clamps values above 1.0 before the HDR
+    // bloom threshold can see them.
+    const TextureFormat compositeFormat = sceneFBO != nullptr ? sceneFBO->getFormat () : TextureFormat_ARGB8888;
 
     // Keep the initial geometry in sync with the first rendered frame. In
     // perspective scenes this also seeds the world-space depth (m_sceneZ).
@@ -217,10 +224,10 @@ CImage::CImage (Wallpapers::CScene& scene, const Image& image) :
     nameB << "_rt_imageLayerComposite_" << this->getImage ().id << "_b";
 
     this->m_currentMainFBO = this->m_mainFBO = scene.create (
-	nameA.str (), TextureFormat_ARGB8888, this->m_texture->getFlags (), 1, this->m_fboSize, this->m_fboSize
+	nameA.str (), compositeFormat, this->m_texture->getFlags (), 1, this->m_fboSize, this->m_fboSize
     );
     this->m_currentSubFBO = this->m_subFBO = scene.create (
-	nameB.str (), TextureFormat_ARGB8888, this->m_texture->getFlags (), 1, this->m_fboSize, this->m_fboSize
+	nameB.str (), compositeFormat, this->m_texture->getFlags (), 1, this->m_fboSize, this->m_fboSize
     );
 
     if (this->m_compositionMode == CompositionMode::Capture && (size.x <= 0.0f || size.y <= 0.0f)) {
@@ -235,7 +242,7 @@ CImage::CImage (Wallpapers::CScene& scene, const Image& image) :
 	std::ostringstream captureName;
 	captureName << "_rt_compositionLayer_" << this->m_image.id;
 	this->m_captureFBO = scene.create (
-	    captureName.str (), TextureFormat_ARGB8888, TextureFlags_ClampUVs, 1, { size.x, size.y }, { size.x, size.y }
+	    captureName.str (), compositeFormat, TextureFlags_ClampUVs, 1, { size.x, size.y }, { size.x, size.y }
 	);
 	// The effect chain samples the captured children as its input texture.
 	this->m_texture = this->m_captureFBO;
