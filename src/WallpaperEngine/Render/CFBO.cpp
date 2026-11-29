@@ -16,8 +16,18 @@ CFBO::CFBO (
     glGenTextures (1, &this->m_texture);
     // bind the new texture to set settings on it
     glBindTexture (GL_TEXTURE_2D, this->m_texture);
-    // give OpenGL an empty image
-    glTexImage2D (GL_TEXTURE_2D, 0, GL_RGBA8, textureWidth, textureHeight, 0, GL_RGBA, GL_UNSIGNED_BYTE, nullptr);
+    // give OpenGL an empty image. HDR bloom needs renderable float targets:
+    // Wallpaper Engine's hdr_downsample/hdr_upsample chain accumulates values
+    // above 1.0 that 8-bit targets would clamp away.
+    GLenum internalFormat = GL_RGBA8;
+    GLenum pixelType = GL_UNSIGNED_BYTE;
+
+    if (this->m_format == TextureFormat_RGBA16161616f) {
+	internalFormat = GL_RGBA16F;
+	pixelType = GL_HALF_FLOAT;
+    }
+
+    glTexImage2D (GL_TEXTURE_2D, 0, internalFormat, textureWidth, textureHeight, 0, GL_RGBA, pixelType, nullptr);
     // label stuff for debugging
 #if !NDEBUG
     glObjectLabel (GL_TEXTURE, this->m_texture, -1, this->m_name.c_str ());
@@ -60,7 +70,10 @@ CFBO::CFBO (
     glDrawBuffers (1, drawBuffers);
 
     // ensure first framebuffer is okay
-    if (glCheckFramebufferStatus (GL_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE) {
+    const GLenum fboStatus = glCheckFramebufferStatus (GL_FRAMEBUFFER);
+
+    if (fboStatus != GL_FRAMEBUFFER_COMPLETE) {
+	sLog.out ("FBO ", this->m_name, " INCOMPLETE status=0x", std::to_string (fboStatus));
 	sLog.exception ("Framebuffers are not properly set");
     }
 
