@@ -20,14 +20,34 @@ CFBO::CFBO (
     // Wallpaper Engine's hdr_downsample/hdr_upsample chain accumulates values
     // above 1.0 that 8-bit targets would clamp away.
     GLenum internalFormat = GL_RGBA8;
+    GLenum pixelFormat = GL_RGBA;
     GLenum pixelType = GL_UNSIGNED_BYTE;
 
-    if (this->m_format == TextureFormat_RGBA16161616f) {
-	internalFormat = GL_RGBA16F;
-	pixelType = GL_HALF_FLOAT;
+    switch (this->m_format) {
+	case TextureFormat_RGBA16161616f:
+	    internalFormat = GL_RGBA16F;
+	    pixelType = GL_HALF_FLOAT;
+	    break;
+	case TextureFormat_RGB161616f:
+	    internalFormat = GL_RGB16F;
+	    pixelFormat = GL_RGB;
+	    pixelType = GL_HALF_FLOAT;
+	    break;
+	case TextureFormat_RG1616f:
+	    internalFormat = GL_RG16F;
+	    pixelFormat = GL_RG;
+	    pixelType = GL_HALF_FLOAT;
+	    break;
+	case TextureFormat_R16f:
+	    internalFormat = GL_R16F;
+	    pixelFormat = GL_RED;
+	    pixelType = GL_HALF_FLOAT;
+	    break;
+	default:
+	    break;
     }
 
-    glTexImage2D (GL_TEXTURE_2D, 0, internalFormat, textureWidth, textureHeight, 0, GL_RGBA, pixelType, nullptr);
+    glTexImage2D (GL_TEXTURE_2D, 0, internalFormat, textureWidth, textureHeight, 0, pixelFormat, pixelType, nullptr);
     // label stuff for debugging
 #if !NDEBUG
     glObjectLabel (GL_TEXTURE, this->m_texture, -1, this->m_name.c_str ());

@@ -25,6 +25,18 @@ TextureFormat fboFormatFromString (const std::string& format) {
 	return TextureFormat_RGBA16161616f;
     }
 
+    if (lowered == "rgb161616f" || lowered == "rgb16f" || lowered == "rgb1616f") {
+	return TextureFormat_RGB161616f;
+    }
+
+    if (lowered == "rg1616f" || lowered == "rg16f") {
+	return TextureFormat_RG1616f;
+    }
+
+    if (lowered == "r16f") {
+	return TextureFormat_R16f;
+    }
+
     return TextureFormat_ARGB8888;
 }
 }
