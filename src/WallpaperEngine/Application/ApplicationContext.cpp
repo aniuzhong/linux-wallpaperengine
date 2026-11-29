@@ -501,6 +501,24 @@ void ApplicationContext::loadSettingsFromArgv () {
 	.default_value (30)
 	.store_into (this->settings.render.maximumFPS);
 
+    performanceGroup.add_argument ("--post-processing")
+	.help (
+	    "Post-processing quality: disabled, enabled (default), or ultra. "
+	    "HDR bloom runs only on the ultra tier, matching Wallpaper Engine."
+	)
+	.choices ("disabled", "enabled", "ultra")
+	.action ([this] (const std::string& value) -> void {
+	    if (value == "disabled") {
+		this->settings.render.postProcessing = POST_PROCESSING_DISABLED;
+	    } else if (value == "enabled") {
+		this->settings.render.postProcessing = POST_PROCESSING_ENABLED;
+	    } else if (value == "ultra") {
+		this->settings.render.postProcessing = POST_PROCESSING_ULTRA;
+	    } else {
+		sLog.exception ("Invalid post-processing mode: ", value);
+	    }
+	});
+
     performanceGroup.add_argument ("--hwdec")
 	.help ("Selects the libmpv hardware decoder (auto, nvdec-copy, or no). Default: auto")
 	.choices ("auto", "nvdec-copy", "no")

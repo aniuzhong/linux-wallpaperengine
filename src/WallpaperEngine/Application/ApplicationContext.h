@@ -46,6 +46,16 @@ public:
     };
 
     /**
+     * Wallpaper Engine's post-processing quality tier. HDR bloom is only
+     * available on the Ultra tier; the default is the normal LDR chain.
+     */
+    enum POST_PROCESSING_MODE {
+	POST_PROCESSING_DISABLED = 0,
+	POST_PROCESSING_ENABLED = 1,
+	POST_PROCESSING_ULTRA = 2,
+    };
+
+    /**
      * Wayland-only: which wlr-layer-shell layer to anchor the wallpaper surface to.
      * Different compositors treat layers differently; e.g. niri's
      * `place-within-backdrop` layer-rule only applies to BACKGROUND surfaces.
@@ -120,6 +130,8 @@ public:
 	    std::string x11Presentation;
 	    /** Maximum FPS */
 	    int maximumFPS;
+	    /** Post-processing quality tier (HDR bloom is Ultra-only) */
+	    POST_PROCESSING_MODE postProcessing;
 	    /** Hardware decoder passed to libmpv */
 	    std::string hwdec;
 	    /**
@@ -216,6 +228,7 @@ public:
             .mode = NORMAL_WINDOW,
             .x11Presentation = X11PresentationRootPixmap,
             .maximumFPS = 30,
+            .postProcessing = POST_PROCESSING_ENABLED,
             .hwdec = "auto",
             .renderScale = 1.0f,
             .pauseOnFullscreen = true,
