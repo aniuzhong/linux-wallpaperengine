@@ -47,6 +47,10 @@ CScene::CScene (
     // caller should check this, if not a std::bad_cast is good to throw
     auto scene = wallpaper.as<Scene> ();
 
+    const auto& renderSettings = this->getContext ().getApp ().getContext ().settings.render;
+    const bool bloomEnabled = scene->camera.bloom.enabled->value->getBool ()
+	&& renderSettings.postProcessing != Application::ApplicationContext::POST_PROCESSING_DISABLED;
+
     // setup scripting engine
     this->m_scriptEngine = std::make_unique<Scripting::ScriptEngine> (*this, context.getMediaSource ());
     // setup the scene camera
@@ -80,9 +84,11 @@ CScene::CScene (
 
 	return complete;
     }();
-    this->m_hdrBloom = floatTargets && scene->camera.bloom.hdr && scene->camera.bloom.enabled->value->getBool ();
+    this->m_hdrBloom = floatTargets && scene->camera.bloom.hdr && bloomEnabled
+	&& renderSettings.postProcessing == Application::ApplicationContext::POST_PROCESSING_ULTRA;
 
-    if (scene->camera.bloom.hdr && !this->m_hdrBloom) {
+    if (scene->camera.bloom.hdr && bloomEnabled && !floatTargets
+	&& renderSettings.postProcessing == Application::ApplicationContext::POST_PROCESSING_ULTRA) {
 	sLog.out ("Scene requested HDR bloom but float render targets are unavailable, using the LDR bloom chain");
     }
 
@@ -272,8 +278,10 @@ CScene::CScene (
     // reflection state is static, resolve it once the objects exist
     this->setupReflection ();
 
-    // create extra framebuffers for the bloom effect
-    if (!this->m_hdrBloom) {
+    // LDR bloom targets are only needed when the HDR chain is not used. They
+    // are also the fallback when HDR setup fails after the scene FBO has already
+    // been created as a float target.
+    const auto setupLDRBloomTargets = [this, sceneWidth, sceneHeight] () {
 	this->_rt_4FrameBuffer = this->create (
 	    "_rt_4FrameBuffer", TextureFormat_ARGB8888, TextureFlags_ClampUVs, 1.0, { sceneWidth / 4, sceneHeight / 4 },
 	    { sceneWidth / 4, sceneHeight / 4 }
@@ -286,7 +294,7 @@ CScene::CScene (
 	    "_rt_Bloom", TextureFormat_ARGB8888, TextureFlags_ClampUVs, 1.0, { sceneWidth / 8, sceneHeight / 8 },
 	    { sceneWidth / 8, sceneHeight / 8 }
 	);
-    }
+    };
 
     //
     // Had to get a little creative with the effects to achieve the same bloom effect without any custom code
@@ -334,13 +342,15 @@ CScene::CScene (
 			) } } }
 	      ) } };
 
-    // HDR bloom replaces the normal bloom chain when the scene opts into the
-    // Ultra tier; otherwise the standard bloom effect below is used.
-    if (this->m_hdrBloom) {
-	this->setupHDRBloom (*scene, sceneWidth, sceneHeight);
-    } else if (scene->camera.bloom.enabled->value->getBool ()) {
-	this->m_bloomObjectData = ObjectParser::parse (bloom, scene->project);
-	this->m_bloomObject = this->createObject (*this->m_bloomObjectData);
+    const auto createLDRBloomObject = [this, &bloom, scene] () {
+	try {
+	    this->m_bloomObjectData = ObjectParser::parse (bloom, scene->project);
+	    this->m_bloomObject = this->createObject (*this->m_bloomObjectData);
+	} catch (const std::exception& e) {
+	    sLog.error ("Bloom object failed to setup: ", e.what ());
+	    this->m_bloomObject = nullptr;
+	    return;
+	}
 
 	// createObject() can return null when the object fails to setup (e.g. shader errors),
 	if (this->m_bloomObject != nullptr) {
@@ -348,6 +358,31 @@ CScene::CScene (
 	} else {
 	    sLog.error ("Bloom object failed to setup, bloom disabled for this wallpaper");
 	}
+    };
+
+    // HDR bloom replaces the normal bloom chain on the Ultra tier; otherwise
+    // the standard bloom effect below is used. A failed HDR setup must still
+    // leave the wallpaper with its LDR bloom instead of silently disabling it.
+    if (this->m_hdrBloom) {
+	bool hdrReady = false;
+
+	try {
+	    hdrReady = this->setupHDRBloom (*scene, sceneWidth, sceneHeight);
+	} catch (const std::exception& e) {
+	    sLog.error ("HDR bloom setup failed: ", e.what ());
+	}
+
+	if (!hdrReady) {
+	    this->m_hdrBloom = false;
+
+	    if (bloomEnabled) {
+		setupLDRBloomTargets ();
+		createLDRBloomObject ();
+	    }
+	}
+    } else if (bloomEnabled) {
+	setupLDRBloomTargets ();
+	createLDRBloomObject ();
     }
 
     this->m_scriptEngine->initialize ();
@@ -1111,7 +1146,7 @@ bool CScene::prepareHDRBloomShader () {
     }
 }
 
-void CScene::setupHDRBloom (const Scene& scene, const uint32_t sceneWidth, const uint32_t sceneHeight) {
+bool CScene::setupHDRBloom (const Scene& scene, const uint32_t sceneWidth, const uint32_t sceneHeight) {
     const auto& bloom = scene.camera.bloom;
     const glm::ivec2 client = glm::max (glm::ivec2 { sceneWidth, sceneHeight }, glm::ivec2 { 2 });
 
@@ -1126,7 +1161,7 @@ void CScene::setupHDRBloom (const Scene& scene, const uint32_t sceneWidth, const
 
     if (available < 2) {
 	sLog.out ("HDR bloom skipped: scene render size too small for a mip chain");
-	return;
+	return false;
     }
 
     // The renderer always needs at least two levels: the threshold pass and
@@ -1150,8 +1185,8 @@ void CScene::setupHDRBloom (const Scene& scene, const uint32_t sceneWidth, const
     const float feather = bloom.hdrFeather->value->getFloat ();
     const float knee = threshold * feather;
     // The additive upsample chain accumulates every coarser level, so the
-    // threshold strength is normalized against the number of contributing
-    // levels. This mirrors the engine's bloom setup.
+    // threshold strength is normalized by the scatter factor's geometric
+    // accumulation. This mirrors the engine's bloom setup.
     const float strength
 	= bloom.hdrStrength->value->getFloat () / (std::pow (scatter, static_cast<float> (levels - 2)) + 1.0f);
     // Soft-knee threshold for hdr_downsample's BLOOM combo:
@@ -1273,10 +1308,11 @@ void CScene::setupHDRBloom (const Scene& scene, const uint32_t sceneWidth, const
 	    bloom.hdrStrength->value->getFloat (), ", scatter ", scatter, ", threshold ", threshold, ", feather ",
 	    feather
 	);
-    } else {
-	sLog.error ("HDR bloom object failed to setup, bloom disabled for this wallpaper");
-	this->m_hdrBloom = false;
+	return true;
     }
+
+    sLog.error ("HDR bloom object failed to setup, using the LDR bloom chain");
+    return false;
 }
 
 void CScene::updateUVs (const glm::ivec4& viewport, const bool vflip) {

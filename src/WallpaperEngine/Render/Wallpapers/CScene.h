@@ -156,8 +156,9 @@ private:
      * Sets up Wallpaper Engine's Ultra post-processing HDR bloom: a float
      * mip chain (_rt_2FrameBuffer..._rt_256FrameBuffer) driven by the official
      * hdr_downsample/hdr_upsample materials, plus its fullscreen bloom object.
+     * @return false when the chain cannot be built and the caller should use LDR bloom
      */
-    void setupHDRBloom (const Scene& scene, uint32_t sceneWidth, uint32_t sceneHeight);
+    bool setupHDRBloom (const Scene& scene, uint32_t sceneWidth, uint32_t sceneHeight);
     /** Collects the reflected models and the mirror plane once the scene is set up */
     void setupReflection ();
     /**
