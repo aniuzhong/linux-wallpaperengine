@@ -146,6 +146,18 @@ private:
     void updateLights ();
     /** Applies the active camera layer's scripted pose/fov to the scene camera */
     void updateCameraFromObject ();
+    /**
+     * Patches the official hdr_downsample shader so its engine-provided
+     * g_RenderVar0 uniform can be addressed through constantshadervalues.
+     * @return false when the shader is missing or no longer compatible
+     */
+    bool prepareHDRBloomShader ();
+    /**
+     * Sets up Wallpaper Engine's Ultra post-processing HDR bloom: a float
+     * mip chain (_rt_2FrameBuffer..._rt_256FrameBuffer) driven by the official
+     * hdr_downsample/hdr_upsample materials, plus its fullscreen bloom object.
+     */
+    void setupHDRBloom (const Scene& scene, uint32_t sceneWidth, uint32_t sceneHeight);
     /** Collects the reflected models and the mirror plane once the scene is set up */
     void setupReflection ();
     /**
@@ -171,6 +183,8 @@ private:
     glm::vec2 m_texelSizeHalf = {};
     ObjectUniquePtr m_bloomObjectData;
     CObject* m_bloomObject = nullptr;
+    /** WE Ultra post-processing: the scene opted into HDR bloom and float targets are available */
+    bool m_hdrBloom = false;
     std::map<int, ObjectUniquePtr> m_dynamicObjects = {};
     int m_nextDynamicObjectId = -100000;
     /** Shader light state, refreshed each frame from the scene's light objects */

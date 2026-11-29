@@ -19,6 +19,7 @@
 #include <functional>
 #include <ranges>
 
+#include <GL/glew.h>
 #include <glm/gtc/matrix_transform.hpp>
 
 extern float g_Time;
@@ -50,6 +51,48 @@ CScene::CScene (
     this->m_scriptEngine = std::make_unique<Scripting::ScriptEngine> (*this, context.getMediaSource ());
     // setup the scene camera
     this->m_camera = std::make_unique<Camera> (*this, scene->camera);
+
+    // HDR bloom (Wallpaper Engine's Ultra post-processing): the scene enables
+    // bloom and opts into hdr, and the chain needs float render targets — the
+    // threshold pass selects overbright values above 1.0 that 8-bit targets
+    // would clamp away before the bloom ever sees them.
+    //
+    // Decided by building a tiny RGBA16F target and checking completeness:
+    // core-profile drivers hide EXT_color_buffer_float from the extension
+    // list once its functionality is part of core GL, so the string lookup
+    // alone is not reliable.
+    const bool floatTargets = [] () {
+	GLint previousFbo = 0;
+	GLuint testFbo = 0;
+	GLuint testTexture = 0;
+	glGetIntegerv (GL_FRAMEBUFFER_BINDING, &previousFbo);
+	glGenFramebuffers (1, &testFbo);
+	glBindFramebuffer (GL_FRAMEBUFFER, testFbo);
+	glGenTextures (1, &testTexture);
+	glBindTexture (GL_TEXTURE_2D, testTexture);
+	glTexImage2D (GL_TEXTURE_2D, 0, GL_RGBA16F, 4, 4, 0, GL_RGBA, GL_HALF_FLOAT, nullptr);
+	glFramebufferTexture2D (GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, testTexture, 0);
+	const bool complete = glCheckFramebufferStatus (GL_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE;
+
+	glDeleteTextures (1, &testTexture);
+	glBindFramebuffer (GL_FRAMEBUFFER, previousFbo);
+	glDeleteFramebuffers (1, &testFbo);
+
+	return complete;
+    }();
+    this->m_hdrBloom = floatTargets && scene->camera.bloom.hdr && scene->camera.bloom.enabled->value->getBool ();
+
+    if (scene->camera.bloom.hdr && !this->m_hdrBloom) {
+	sLog.out ("Scene requested HDR bloom but float render targets are unavailable, using the LDR bloom chain");
+    }
+
+    // The HDR materials pass their tap offsets through g_RenderVar0, which the
+    // official shader does not expose as a material constant. Prepare the
+    // virtual copy before any shader is compiled so the HDR chain can use it.
+    if (this->m_hdrBloom && !this->prepareHDRBloomShader ()) {
+	sLog.out ("HDR bloom shader is not compatible, using the LDR bloom chain");
+	this->m_hdrBloom = false;
+    }
 
     // Scenes render into a per-wallpaper target (one viewport for a single
     // screen, the span bounding box for a span group).  Projection fallbacks
@@ -230,18 +273,20 @@ CScene::CScene (
     this->setupReflection ();
 
     // create extra framebuffers for the bloom effect
-    this->_rt_4FrameBuffer = this->create (
-	"_rt_4FrameBuffer", TextureFormat_ARGB8888, TextureFlags_ClampUVs, 1.0, { sceneWidth / 4, sceneHeight / 4 },
-	{ sceneWidth / 4, sceneHeight / 4 }
-    );
-    this->_rt_8FrameBuffer = this->create (
-	"_rt_8FrameBuffer", TextureFormat_ARGB8888, TextureFlags_ClampUVs, 1.0, { sceneWidth / 8, sceneHeight / 8 },
-	{ sceneWidth / 8, sceneHeight / 8 }
-    );
-    this->_rt_Bloom = this->create (
-	"_rt_Bloom", TextureFormat_ARGB8888, TextureFlags_ClampUVs, 1.0, { sceneWidth / 8, sceneHeight / 8 },
-	{ sceneWidth / 8, sceneHeight / 8 }
-    );
+    if (!this->m_hdrBloom) {
+	this->_rt_4FrameBuffer = this->create (
+	    "_rt_4FrameBuffer", TextureFormat_ARGB8888, TextureFlags_ClampUVs, 1.0, { sceneWidth / 4, sceneHeight / 4 },
+	    { sceneWidth / 4, sceneHeight / 4 }
+	);
+	this->_rt_8FrameBuffer = this->create (
+	    "_rt_8FrameBuffer", TextureFormat_ARGB8888, TextureFlags_ClampUVs, 1.0, { sceneWidth / 8, sceneHeight / 8 },
+	    { sceneWidth / 8, sceneHeight / 8 }
+	);
+	this->_rt_Bloom = this->create (
+	    "_rt_Bloom", TextureFormat_ARGB8888, TextureFlags_ClampUVs, 1.0, { sceneWidth / 8, sceneHeight / 8 },
+	    { sceneWidth / 8, sceneHeight / 8 }
+	);
+    }
 
     //
     // Had to get a little creative with the effects to achieve the same bloom effect without any custom code
@@ -252,6 +297,9 @@ CScene::CScene (
 
     const auto bloomOrigin = glm::vec3 { sceneWidth / 2, sceneHeight / 2, 0.0f };
     const auto bloomSize = glm::vec2 { sceneWidth, sceneHeight };
+    const glm::vec3 bloomTint = scene->camera.bloom.tint->value->getVec3 ();
+    const std::string bloomTintString
+	= std::to_string (bloomTint.r) + " " + std::to_string (bloomTint.g) + " " + std::to_string (bloomTint.b);
 
     const JSON bloom
 	= { { "image", "models/wpenginelinux.json" },
@@ -273,8 +321,8 @@ CScene::CScene (
 			JSON::array (
 			    { { { "constantshadervalues",
 				  { { "bloomstrength", this->getScene ().camera.bloom.strength->value->getFloat () },
-				    { "bloomthreshold",
-				      this->getScene ().camera.bloom.threshold->value->getFloat () } } } },
+				    { "bloomthreshold", this->getScene ().camera.bloom.threshold->value->getFloat () },
+				    { "bloomtint", bloomTintString } } } },
 			      { { "constantshadervalues",
 				  { { "bloomstrength", this->getScene ().camera.bloom.strength->value->getFloat () },
 				    { "bloomthreshold",
@@ -286,11 +334,11 @@ CScene::CScene (
 			) } } }
 	      ) } };
 
-    // create image for bloom passes. HDR bloom is an additional Ultra-quality
-    // effect in Wallpaper Engine; the normal bloom configured in the scene is
-    // still used by everyone without Ultra post-processing, so it must stay
-    // enabled for HDR scenes as well.
-    if (scene->camera.bloom.enabled->value->getBool ()) {
+    // HDR bloom replaces the normal bloom chain when the scene opts into the
+    // Ultra tier; otherwise the standard bloom effect below is used.
+    if (this->m_hdrBloom) {
+	this->setupHDRBloom (*scene, sceneWidth, sceneHeight);
+    } else if (scene->camera.bloom.enabled->value->getBool ()) {
 	this->m_bloomObjectData = ObjectParser::parse (bloom, scene->project);
 	this->m_bloomObject = this->createObject (*this->m_bloomObjectData);
 
@@ -1015,15 +1063,220 @@ void CScene::setupFramebuffers (bool sceneDepthBuffer) {
 
     // create framebuffer for the scene at the render resolution, scenes render
     // directly at screen resolution instead of the projection size
+    // HDR bloom scenes render into a float target so the threshold pass can
+    // select the overbright values the glow is built from
     this->m_sceneFBO = this->create (
-	"_rt_FullFrameBuffer", TextureFormat_ARGB8888, clamp, 1.0, { width, height }, { width, height },
-	sceneDepthBuffer
+	"_rt_FullFrameBuffer", this->m_hdrBloom ? TextureFormat_RGBA16161616f : TextureFormat_ARGB8888, clamp, 1.0,
+	{ width, height }, { width, height }, sceneDepthBuffer
     );
 
     this->alias ("_rt_MipMappedFrameBuffer", "_rt_FullFrameBuffer");
 
     this->m_texelSize = glm::vec2 (1.0f / static_cast<float> (width), 1.0f / static_cast<float> (height));
     this->m_texelSizeHalf = this->m_texelSize * 0.5f;
+}
+
+bool CScene::prepareHDRBloomShader () {
+    // Wallpaper Engine feeds hdr_downsample's g_RenderVar0 from code, so the
+    // official shader has no material annotation for it. Add one to a virtual
+    // copy (the GLSL is untouched) so the per-pass tap offsets can go through
+    // constantshadervalues like every other material constant.
+    try {
+	std::string hdrDownsample = this->getAssetLocator ().readString ("shaders/hdr_downsample.frag");
+
+	if (hdrDownsample.find ("\"material\":\"rendervar0\"") != std::string::npos) {
+	    return true;
+	}
+
+	const std::string needle = "uniform vec4 g_RenderVar0;";
+	const auto needlePos = hdrDownsample.find (needle);
+
+	if (needlePos == std::string::npos) {
+	    sLog.error ("HDR bloom disabled: hdr_downsample.frag no longer declares g_RenderVar0");
+	    return false;
+	}
+
+	this->getAssetLocator ().addVirtualFile (
+	    "shaders/hdr_downsample.frag",
+	    hdrDownsample.replace (
+		needlePos, needle.size (),
+		"uniform vec4 g_RenderVar0; // {\"material\":\"rendervar0\",\"default\":\"0 0 0 0\"}"
+	    )
+	);
+
+	return true;
+    } catch (const std::exception& e) {
+	sLog.error ("HDR bloom disabled: could not patch hdr_downsample.frag: ", e.what ());
+	return false;
+    }
+}
+
+void CScene::setupHDRBloom (const Scene& scene, const uint32_t sceneWidth, const uint32_t sceneHeight) {
+    const auto& bloom = scene.camera.bloom;
+    const glm::ivec2 client = glm::max (glm::ivec2 { sceneWidth, sceneHeight }, glm::ivec2 { 2 });
+
+    // A level per halving of the smaller side, 8 at most. Wallpaper Engine
+    // builds the complete chain and then decides how many levels the scene
+    // enables with bloomhdriterations.
+    int available = 0;
+
+    for (int side = glm::min (client.x, client.y) / 2; side > 0 && available < 8; side /= 2) {
+	available++;
+    }
+
+    if (available < 2) {
+	sLog.out ("HDR bloom skipped: scene render size too small for a mip chain");
+	return;
+    }
+
+    // The renderer always needs at least two levels: the threshold pass and
+    // one downsample. Wallpaper Engine clamps bloomhdriterations the same way.
+    const int levels = glm::clamp (bloom.hdrIterations->value->getInt (), 2, available);
+
+    // Float mip chain, divisor 2^level, level 0 at half resolution. These are
+    // the same target names the engine uses (_rt_2FrameBuffer ...).
+    for (int level = 0; level < available; level++) {
+	const int divisor = 1 << (level + 1);
+	const glm::ivec2 size = glm::max (client / divisor, glm::ivec2 { 1 });
+
+	this->create (
+	    "_rt_" + std::to_string (divisor) + "FrameBuffer", TextureFormat_RGBA16161616f, TextureFlags_ClampUVs, 1.0,
+	    size, size
+	);
+    }
+
+    const float scatter = bloom.hdrScatter->value->getFloat ();
+    const float threshold = bloom.hdrThreshold->value->getFloat ();
+    const float feather = bloom.hdrFeather->value->getFloat ();
+    const float knee = threshold * feather;
+    // The additive upsample chain accumulates every coarser level, so the
+    // threshold strength is normalized against the number of contributing
+    // levels. This mirrors the engine's bloom setup.
+    const float strength
+	= bloom.hdrStrength->value->getFloat () / (std::pow (scatter, static_cast<float> (levels - 2)) + 1.0f);
+    // Soft-knee threshold for hdr_downsample's BLOOM combo:
+    // x = threshold, y = ramp start, z = ramp width, w = 1 / (4 * knee).
+    const std::string blend = std::to_string (threshold) + " " + std::to_string (threshold - knee) + " "
+	+ std::to_string (knee + knee) + " " + std::to_string (0.25f / (knee + 0.00001f));
+    const glm::vec3 tint = bloom.tint->value->getVec3 ();
+    const std::string tintString
+	= std::to_string (tint.r) + " " + std::to_string (tint.g) + " " + std::to_string (tint.b);
+
+    // g_RenderVar0 carries the four tap offsets. The threshold pass and the
+    // downsample levels step in source texels; the upsample levels spread in
+    // target texels. This is the value the engine supplies to the pass.
+    const glm::vec2 texel = 1.0f / glm::vec2 { client };
+    const auto rendervar0 = [texel] (const float step) {
+	return std::to_string (texel.x * step) + " " + std::to_string (texel.y * step) + " "
+	    + std::to_string (-texel.x * step) + " " + std::to_string (-texel.y * step);
+    };
+
+    const auto levelName = [] (const int level) { return "_rt_" + std::to_string (1 << (level + 1)) + "FrameBuffer"; };
+
+    JSON::array_t passes = {};
+    JSON::array_t overrides = {};
+
+    // Threshold extraction into the first level.
+    passes.push_back (
+	{ { "material", "materials/util/hdr_downsample_bloom.json" },
+	  { "target", levelName (0) },
+	  { "bind", JSON::array ({ { { "name", "_rt_FullFrameBuffer" }, { "index", 0 } } }) } }
+    );
+    overrides.push_back (
+	{ { "constantshadervalues",
+	    { { "bloomstrength", strength },
+	      { "blend", blend },
+	      { "bloomtint", tintString },
+	      { "rendervar0", rendervar0 (1.0f) } } } }
+    );
+
+    // Plain box downsamples building the rest of the pyramid.
+    for (int level = 1; level < levels; level++) {
+	passes.push_back (
+	    { { "material", "materials/util/hdr_downsample.json" },
+	      { "target", levelName (level) },
+	      { "bind", JSON::array ({ { { "name", levelName (level - 1) }, { "index", 0 } } }) } }
+	);
+	overrides.push_back (
+	    { { "constantshadervalues", { { "rendervar0", rendervar0 (static_cast<float> (1 << level)) } } } }
+	);
+    }
+
+    // Additive upsamples, bicubic for the two lowest levels, like the engine.
+    for (int level = levels - 1; level > 0; level--) {
+	passes.push_back (
+	    { { "material",
+		level < levels - 2 ? "materials/util/hdr_upsample.json" : "materials/util/hdr_upsample_cubic.json" },
+	      { "target", levelName (level - 1) },
+	      { "bind", JSON::array ({ { { "name", levelName (level) }, { "index", 0 } } }) } }
+	);
+	overrides.push_back (
+	    { { "constantshadervalues",
+		{ { "scatter", scatter }, { "rendervar0", rendervar0 (static_cast<float> (2 << (level - 1))) } } } }
+	);
+    }
+
+    // Final combine: base scene + upsampled glow. The base comes from this
+    // object's composite instead of _rt_FullFrameBuffer because the pass
+    // writes back into the scene target.
+    passes.push_back (
+	{ { "material", "materials/util/combine_hdr_upsample_linear.json" },
+	  { "target", "_rt_FullFrameBuffer" },
+	  { "bind",
+	    JSON::array (
+		{ { { "name", "_rt_imageLayerComposite_-1_a" }, { "index", 0 } },
+		  { { "name", levelName (0) }, { "index", 1 } } }
+	    ) } }
+    );
+    overrides.push_back ({ { "textures", JSON::array ({ nullptr, levelName (0) }) } });
+
+    // The pass list depends on the render size and the scene's iteration
+    // setting, so the effect is generated at runtime instead of shipped as
+    // a static asset.
+    const JSON hdrEffect = {
+	{ "name", "hdrbloom_wpenginelinux" },
+	{ "group", "wpenginelinux_camera" },
+	{ "dependencies", JSON::array () },
+	{ "passes", passes },
+    };
+
+    this->getAssetLocator ().addVirtualFile ("effects/wpenginelinux/bloomhdreffect.json", hdrEffect.dump ());
+
+    const auto bloomOrigin = glm::vec3 { sceneWidth / 2.0f, sceneHeight / 2.0f, 0.0f };
+    const auto bloomSize = glm::vec2 { sceneWidth, sceneHeight };
+
+    const JSON bloomObject = { { "image", "models/wpenginelinux.json" },
+			       { "name", "hdrbloomimagewpenginelinux" },
+			       { "visible", true },
+			       { "scale", "1.0 1.0 1.0" },
+			       { "angles", "0.0 0.0 0.0" },
+			       { "origin",
+				 std::to_string (bloomOrigin.x) + " " + std::to_string (bloomOrigin.y) + " "
+				     + std::to_string (bloomOrigin.z) },
+			       { "size", std::to_string (bloomSize.x) + " " + std::to_string (bloomSize.y) },
+			       { "id", -1 },
+			       { "effects",
+				 JSON::array (
+				     { { { "file", "effects/wpenginelinux/bloomhdreffect.json" },
+					 { "id", 15242001 },
+					 { "name", "" },
+					 { "passes", overrides } } }
+				 ) } };
+
+    this->m_bloomObjectData = ObjectParser::parse (bloomObject, scene.project);
+    this->m_bloomObject = this->createObject (*this->m_bloomObjectData);
+
+    if (this->m_bloomObject != nullptr) {
+	this->m_objectsByRenderOrder.push_back (this->m_bloomObject);
+	sLog.out (
+	    "HDR bloom enabled: ", levels, " level(s) of ", available, " available, strength ",
+	    bloom.hdrStrength->value->getFloat (), ", scatter ", scatter, ", threshold ", threshold, ", feather ",
+	    feather
+	);
+    } else {
+	sLog.error ("HDR bloom object failed to setup, bloom disabled for this wallpaper");
+	this->m_hdrBloom = false;
+    }
 }
 
 void CScene::updateUVs (const glm::ivec4& viewport, const bool vflip) {
