@@ -65,27 +65,29 @@ CScene::CScene (
     // core-profile drivers hide EXT_color_buffer_float from the extension
     // list once its functionality is part of core GL, so the string lookup
     // alone is not reliable.
-    const bool floatTargets = [] () {
-	GLint previousFbo = 0;
-	GLuint testFbo = 0;
-	GLuint testTexture = 0;
-	glGetIntegerv (GL_FRAMEBUFFER_BINDING, &previousFbo);
-	glGenFramebuffers (1, &testFbo);
-	glBindFramebuffer (GL_FRAMEBUFFER, testFbo);
-	glGenTextures (1, &testTexture);
-	glBindTexture (GL_TEXTURE_2D, testTexture);
-	glTexImage2D (GL_TEXTURE_2D, 0, GL_RGBA16F, 4, 4, 0, GL_RGBA, GL_HALF_FLOAT, nullptr);
-	glFramebufferTexture2D (GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, testTexture, 0);
-	const bool complete = glCheckFramebufferStatus (GL_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE;
+    const bool floatTargets = scene->camera.bloom.hdr && bloomEnabled
+	    && renderSettings.postProcessing == Application::ApplicationContext::POST_PROCESSING_ULTRA
+	? [] () {
+	      GLint previousFbo = 0;
+	      GLuint testFbo = 0;
+	      GLuint testTexture = 0;
+	      glGetIntegerv (GL_FRAMEBUFFER_BINDING, &previousFbo);
+	      glGenFramebuffers (1, &testFbo);
+	      glBindFramebuffer (GL_FRAMEBUFFER, testFbo);
+	      glGenTextures (1, &testTexture);
+	      glBindTexture (GL_TEXTURE_2D, testTexture);
+	      glTexImage2D (GL_TEXTURE_2D, 0, GL_RGBA16F, 4, 4, 0, GL_RGBA, GL_HALF_FLOAT, nullptr);
+	      glFramebufferTexture2D (GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, testTexture, 0);
+	      const bool complete = glCheckFramebufferStatus (GL_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE;
 
-	glDeleteTextures (1, &testTexture);
-	glBindFramebuffer (GL_FRAMEBUFFER, previousFbo);
-	glDeleteFramebuffers (1, &testFbo);
+	      glDeleteTextures (1, &testTexture);
+	      glBindFramebuffer (GL_FRAMEBUFFER, previousFbo);
+	      glDeleteFramebuffers (1, &testFbo);
 
-	return complete;
-    }();
-    this->m_hdrBloom = floatTargets && scene->camera.bloom.hdr && bloomEnabled
-	&& renderSettings.postProcessing == Application::ApplicationContext::POST_PROCESSING_ULTRA;
+	      return complete;
+	  }()
+	: false;
+    this->m_hdrBloom = floatTargets;
 
     if (scene->camera.bloom.hdr && bloomEnabled && !floatTargets
 	&& renderSettings.postProcessing == Application::ApplicationContext::POST_PROCESSING_ULTRA) {
