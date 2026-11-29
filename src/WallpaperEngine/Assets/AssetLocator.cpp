@@ -94,3 +94,7 @@ std::filesystem::path AssetLocator::physicalPath (const std::filesystem::path& p
 	throw AssetLoadException (base);
     }
 }
+
+void AssetLocator::addVirtualFile (const std::filesystem::path& path, const std::string& contents) const {
+    this->m_filesystem->getVFS ().add (path, contents);
+}

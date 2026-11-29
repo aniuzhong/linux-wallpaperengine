@@ -16,6 +16,12 @@ public:
     std::string readString (const std::filesystem::path& filename) const;
     ReadStreamSharedPtr read (const std::filesystem::path& path) const;
     std::filesystem::path physicalPath (const std::filesystem::path& path) const;
+    /**
+     * Registers a generated file in the virtual filesystem, shadowing any
+     * same-named asset for subsequent lookups. Used for the HDR bloom chain,
+     * whose pass list depends on runtime values (window size, iterations).
+     */
+    void addVirtualFile (const std::filesystem::path& path, const std::string& contents) const;
 
 private:
     std::string shader (const std::filesystem::path& filename) const;
