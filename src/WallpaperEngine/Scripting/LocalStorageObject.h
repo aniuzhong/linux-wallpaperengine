@@ -14,9 +14,10 @@ class ScriptEngine;
 /**
  * File-backed implementation of the SceneScript `localStorage` global.
  *
- * Values are kept per wallpaper (workshop id, or the project title for local
- * projects) in the user's data directory, split into a global and a per-screen
- * bucket. Each value is stored as JSON so types survive a reload.
+ * Values are kept per wallpaper (a path-derived key, with a legacy
+ * title/workshop fallback) in the user's data directory, split into a global
+ * and a per-screen bucket. Each value is stored as JSON so types survive a
+ * reload. Storage written by older builds is migrated on load.
  */
 class LocalStorageObject {
 public:
@@ -49,6 +50,8 @@ private:
     /** Writes the bucket to disk, creating the per-wallpaper directory. */
     void save (Bucket& source, Location location);
     [[nodiscard]] std::string storageKey () const;
+    /** Moves storage written under the old title/workshop key to storageKey(). */
+    void migrateLegacyStorage ();
     [[nodiscard]] std::string storagePath (Location location) const;
 
 protected:

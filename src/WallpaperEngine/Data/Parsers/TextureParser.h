@@ -27,6 +27,16 @@ public:
     static FrameSharedPtr parseFrameV1 (const BinaryReader& file);
     static TextureMap parseTextureMap (const JSON& it);
 
+    /**
+     * Parses a material "usertextures" array. Entries with
+     * `type: "usershortcut"` are resolved through `iconResolver`; an empty
+     * result means the shortcut has no icon and the base texture is kept.
+     * Non-empty icons are registered as opaque UserTextureRegistry tokens, so
+     * project-controlled texture names can never become file paths.
+     */
+    static TextureMap
+    parseUserTextureMap (const JSON& it, const std::function<std::string (const std::string&)>& iconResolver);
+
 private:
     static void parseTextureHeader (Texture& header, const BinaryReader& file);
     static void parseContainer (Texture& header, const BinaryReader& file);

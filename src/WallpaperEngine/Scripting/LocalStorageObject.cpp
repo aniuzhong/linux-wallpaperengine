@@ -2,11 +2,13 @@
 
 #include "ScriptEngine.h"
 #include "WallpaperEngine/Data/Model/Project.h"
+#include "WallpaperEngine/Data/Utils/UserDataKey.h"
 #include "WallpaperEngine/Logging/Log.h"
 #include "WallpaperEngine/Render/Wallpapers/CScene.h"
 
 #include <nlohmann/json.hpp>
 
+#include <algorithm>
 #include <cctype>
 #include <cstdlib>
 #include <filesystem>
@@ -46,6 +48,46 @@ LocalStorageObject::Location readLocation (JSContext* ctx, int argc, JSValueCons
     }
 
     return value == "global" ? LocalStorageObject::Location::Global : LocalStorageObject::Location::Screen;
+}
+
+std::filesystem::path storageBaseDirectory () {
+    if (const char* dataHome = std::getenv ("XDG_DATA_HOME"); dataHome != nullptr && *dataHome != '\0') {
+	return dataHome;
+    }
+
+    if (const char* home = std::getenv ("HOME"); home != nullptr && *home != '\0') {
+	return std::filesystem::path (home) / ".local" / "share";
+    }
+
+    return std::filesystem::temp_directory_path ();
+}
+
+/**
+ * Key written by builds before Project::userDataKey existed. Only used to
+ * migrate existing localStorage files; it is intentionally not used for new
+ * paths.
+ */
+std::string legacyStorageKey (const WallpaperEngine::Data::Model::Project& project) {
+    // Workshop ids are numeric. Anything else falls back to the local-title
+    // form below, which cannot escape the storage directory.
+    if (!project.workshopId.empty () && project.workshopId.front () != '-'
+	&& std::ranges::all_of (project.workshopId, [] (const unsigned char character) {
+	       return character >= '0' && character <= '9';
+	   })) {
+	return project.workshopId;
+    }
+
+    std::string key = "local-";
+
+    for (const unsigned char character : project.title) {
+	if (std::isalnum (character) || character == '-' || character == '_' || character == '.') {
+	    key += static_cast<char> (character);
+	} else {
+	    key += '_';
+	}
+    }
+
+    return key;
 }
 } // namespace
 
@@ -148,6 +190,8 @@ LocalStorageObject::LocalStorageObject (ScriptEngine& engine, Render::Wallpapers
 	this->m_engine.getContext (), this->m_instance, "clear",
 	JS_NewCFunction (this->m_engine.getContext (), localStorage_clear, "clear", 1), JS_PROP_ENUMERABLE
     );
+
+    this->migrateLegacyStorage ();
 }
 
 LocalStorageObject::~LocalStorageObject () { JS_FreeValue (this->m_engine.getContext (), this->m_instance); }
@@ -298,40 +342,55 @@ void LocalStorageObject::save (Bucket& source, Location location) {
 
 std::string LocalStorageObject::storageKey () const {
     const Data::Model::Project& project = this->m_scene.getProject ();
-    std::string key = project.workshopId;
 
-    if (key.empty () || key.front () == '-') {
-	key = "local-";
+    // Prefer the key derived from the trusted project path. workshopId comes
+    // from project.json and could contain path separators. Sanitizing again is
+    // defence in depth for Projects created outside ProjectParser.
+    if (!project.userDataKey.empty ()) {
+	const std::string key = WallpaperEngine::Data::Utils::sanitizeUserDataKey (project.userDataKey);
 
-	for (const unsigned char character : project.title) {
-	    if (std::isalnum (character) || character == '-' || character == '_' || character == '.') {
-		key += static_cast<char> (character);
-	    } else {
-		key += '_';
-	    }
+	if (!key.empty ()) {
+	    return key;
 	}
     }
 
-    return key;
+    return legacyStorageKey (project);
+}
+
+void LocalStorageObject::migrateLegacyStorage () {
+    const std::string newKey = this->storageKey ();
+    const std::string oldKey = legacyStorageKey (this->m_scene.getProject ());
+
+    if (newKey == oldKey) {
+	return;
+    }
+
+    const std::filesystem::path root = storageBaseDirectory () / "linux-wallpaperengine" / "storage";
+    const std::filesystem::path oldDirectory = root / oldKey;
+    const std::filesystem::path newDirectory = root / newKey;
+    std::error_code error;
+
+    if (!std::filesystem::is_directory (oldDirectory, error) || error) {
+	return;
+    }
+
+    // Never merge into an existing directory; the new key may already be in
+    // use by a build that ran before this migration was added.
+    if (std::filesystem::exists (newDirectory, error) || error) {
+	return;
+    }
+
+    std::filesystem::rename (oldDirectory, newDirectory, error);
+
+    if (error) {
+	sLog.error ("localStorage: cannot migrate ", oldDirectory, " to ", newDirectory, ": ", error.message ());
+    } else {
+	sLog.out ("localStorage: migrated storage from ", oldDirectory, " to ", newDirectory);
+    }
 }
 
 std::string LocalStorageObject::storagePath (Location location) const {
-    std::filesystem::path base;
-    const char* dataHome = std::getenv ("XDG_DATA_HOME");
-
-    if (dataHome != nullptr && *dataHome != '\0') {
-	base = dataHome;
-    } else {
-	const char* home = std::getenv ("HOME");
-
-	if (home != nullptr && *home != '\0') {
-	    base = std::filesystem::path (home) / ".local" / "share";
-	} else {
-	    base = std::filesystem::temp_directory_path ();
-	}
-    }
-
     const char* file = location == Location::Global ? "global.json" : "screen.json";
 
-    return (base / "linux-wallpaperengine" / "storage" / this->storageKey () / file).string ();
+    return (storageBaseDirectory () / "linux-wallpaperengine" / "storage" / this->storageKey () / file).string ();
 }

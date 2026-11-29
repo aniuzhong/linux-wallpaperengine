@@ -9,6 +9,7 @@
 #include "SceneObject.h"
 
 #include <chrono>
+#include <filesystem>
 #include <future>
 #include <map>
 #include <memory>
@@ -76,6 +77,29 @@ public:
     JSValue getGlobalThis () const { return m_globalThis; }
     LoadedModule* getRunningModule () const { return m_runningModule; }
     JSValue dynamicToJs (DynamicValue& value) const;
+
+    /**
+     * openUserShortcut is only valid inside cursorDown / cursorUp / cursorClick
+     * and only once per user click. These helpers are driven by CScene's cursor
+     * dispatch and checked by EngineObject.
+     */
+    [[nodiscard]] bool isUserShortcutEventActive () const { return m_userShortcutEventActive; }
+    [[nodiscard]] bool hasAttemptedUserShortcut () const { return m_userShortcutAttempted; }
+    void markUserShortcutAttempted () { m_userShortcutAttempted = true; }
+    /**
+     * Records that openUserShortcut rejected a second call in the same click.
+     * The cursor dispatcher uses this to keep the module enabled: WE throws a
+     * SceneScript error, but a duplicate call should not disable the whole
+     * layer script for the rest of the wallpaper's lifetime.
+     */
+    void markUserShortcutLimitExceeded () { m_userShortcutLimitExceeded = true; }
+    [[nodiscard]] bool consumeUserShortcutLimitExceeded () {
+	const bool result = m_userShortcutLimitExceeded;
+	m_userShortcutLimitExceeded = false;
+	return result;
+    }
+    /** Resets the per-click guard when a new mouse press starts. */
+    void beginPointerInteraction () { m_userShortcutAttempted = false; }
     /** Builds the JS object exposed to scripts as engine.userProperties. */
     JSValue userPropertiesToJs () const;
     bool writeJsValue (JSContext* ctx, JSValue value, DynamicValue& source);
@@ -176,6 +200,8 @@ private:
     void installBuiltins ();
     /** Sends the initial (complete) user-properties snapshot to loaded scripts. */
     void dispatchApplyUserProperties ();
+    /** Re-sends user properties when the shortcuts config file changed. */
+    void refreshUserShortcuts ();
 
     void notifyMediaUpdate (const Media::MediaSource::MediaInfo& media);
 
@@ -201,6 +227,17 @@ private:
     LoadedModule* m_runningModule = nullptr;
     size_t m_nextModuleOrder = 0;
     bool m_sceneReady = false;
+
+    /** True while dispatching cursorDown / cursorUp / cursorClick. */
+    bool m_userShortcutEventActive = false;
+    /** True once openUserShortcut was attempted during the current click. */
+    bool m_userShortcutAttempted = false;
+    /** Set when a duplicate call must not permanently disable the script. */
+    bool m_userShortcutLimitExceeded = false;
+    /** Avoids stat'ing the shortcut config for wallpapers that have no slots. */
+    bool m_hasUserShortcutProperties = false;
+    std::filesystem::file_time_type m_userShortcutRevision = {};
+    std::chrono::steady_clock::time_point m_lastUserShortcutCheck = std::chrono::steady_clock::now ();
 
     ScriptLayerHandle m_nextLayerId = 1;
     bool m_layerRegistryReady = false;

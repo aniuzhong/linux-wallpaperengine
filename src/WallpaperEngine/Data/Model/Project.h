@@ -20,6 +20,13 @@ struct Project {
     Type type;
     /** Workshop ID of the background or a negative id if not present */
     std::string workshopId;
+    /**
+     * Stable, filesystem-safe key for per-wallpaper user data. It is derived
+     * from the path the project was loaded from, not from project.json, so
+     * downloaded content cannot redirect user data to another wallpaper (or
+     * outside the user-data directory).
+     */
+    std::string userDataKey;
     /** Indicates if the background uses audio processing or not */
     bool supportsAudioProcessing;
     /** All the available properties that the project defines for the user to change */

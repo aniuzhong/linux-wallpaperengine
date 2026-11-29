@@ -234,4 +234,27 @@ public:
 private:
     std::string m_value;
 };
+
+/**
+ * A Wallpaper Engine "user shortcut" property.
+ *
+ * The value is not a regular string: it is resolved by the user configuration
+ * and exposed to SceneScript as `{ isbound, file }`. Keeping a distinct type
+ * lets `openUserShortcut` reject keys that are not actually user shortcuts.
+ */
+class PropertyUserShortcut final : public Property {
+public:
+    explicit PropertyUserShortcut (PropertyData data) : Property (std::move (data)) { }
+
+    using Property::update;
+    void update (const std::string&, UpdateSource) override { }
+
+    [[nodiscard]] std::string dump () const override {
+	std::stringstream ss;
+
+	ss << this->name << " - usershortcut" << std::endl << "\tText: " << this->text << std::endl;
+
+	return ss.str ();
+    }
+};
 }

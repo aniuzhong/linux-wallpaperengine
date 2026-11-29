@@ -12,6 +12,7 @@
 #include "WallpaperEngine/Data/Model/Project.h"
 #include "WallpaperEngine/Data/Model/Property.h"
 #include "WallpaperEngine/Logging/Log.h"
+#include "WallpaperEngine/Scripting/UserShortcuts.h"
 
 #include <exception>
 #include <glm/gtc/constants.hpp>
@@ -317,7 +318,8 @@ ObjectParser::parseImage (const JSON& it, const Project& project, ObjectData bas
 	const auto instanceUserTextures = instance->optional ("usertextures");
 
 	if (instanceUserTextures.has_value ()) {
-	    const auto parsed = TextureParser::parseTextureMap (*instanceUserTextures);
+	    const auto parsed
+		= WallpaperEngine::Scripting::UserShortcuts::resolveUserTextureMap (*instanceUserTextures, project);
 	    firstPass.usertextures.insert (parsed.begin (), parsed.end ());
 	}
     }
@@ -378,8 +380,9 @@ ImageEffectPassOverrideUniquePtr ObjectParser::parseEffectPass (const JSON& it, 
 	.constants
 	= constants.has_value () ? ShaderConstantParser::parse (constants.value (), project) : ShaderConstantMap {},
 	.textures = textures.has_value () ? TextureParser::parseTextureMap (textures.value ()) : TextureMap {},
-	.usertextures
-	= usertextures.has_value () ? TextureParser::parseTextureMap (usertextures.value ()) : TextureMap {},
+	.usertextures = usertextures.has_value ()
+	    ? WallpaperEngine::Scripting::UserShortcuts::resolveUserTextureMap (usertextures.value (), project)
+	    : TextureMap {},
     });
 }
 

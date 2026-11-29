@@ -7,6 +7,7 @@
 
 using WallpaperEngine::Data::JSON::JSON;
 using WallpaperEngine::Data::Model::DynamicValue;
+using WallpaperEngine::Data::Model::PropertyUserShortcut;
 using WallpaperEngine::Data::Parsers::PropertyParser;
 
 TEST_CASE ("Bool properties without a value default to false") {
@@ -68,4 +69,19 @@ TEST_CASE ("Directory properties are parsed as file-like properties") {
 
     REQUIRE (property != nullptr);
     CHECK (property->dump ().find ("folder - file") != std::string::npos);
+}
+
+TEST_CASE ("User shortcut properties keep their type and need no default value") {
+    // project.json files written by WE include an empty value, but the value
+    // is irrelevant: the target lives in the per-user shortcut configuration.
+    const JSON propertyData = {
+	{ "type", "usershortcut" },
+	{ "text", "Shortcut #1" },
+    };
+
+    const auto property = PropertyParser::parse (propertyData, "shortcut1");
+
+    REQUIRE (property != nullptr);
+    CHECK (dynamic_cast<PropertyUserShortcut*> (property.get ()) != nullptr);
+    CHECK (property->dump ().find ("shortcut1 - usershortcut") != std::string::npos);
 }

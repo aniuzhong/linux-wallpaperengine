@@ -574,6 +574,9 @@ set(COMMON_SOURCES
     src/WallpaperEngine/Data/Utils/MemoryStream.h
     src/WallpaperEngine/Data/Utils/SFINAE.h
     src/WallpaperEngine/Data/Utils/StringParsing.h
+    src/WallpaperEngine/Data/Utils/UserDataKey.h
+    src/WallpaperEngine/Data/Utils/UserTexture.h
+    src/WallpaperEngine/Data/Utils/UserTexture.cpp
     src/WallpaperEngine/Data/Parsers/AnimationParser.h
     src/WallpaperEngine/Data/Parsers/AnimationParser.cpp
     src/WallpaperEngine/Data/Parsers/DynamicValueParser.h
@@ -653,6 +656,8 @@ set(COMMON_SOURCES
     src/WallpaperEngine/Scripting/ScriptEngine.cpp
     src/WallpaperEngine/Scripting/ScriptableObject.h
     src/WallpaperEngine/Scripting/ScriptableObject.cpp
+    src/WallpaperEngine/Scripting/UserShortcuts.h
+    src/WallpaperEngine/Scripting/UserShortcuts.cpp
 
     src/WallpaperEngine/Maths.h
     src/WallpaperEngine/Maths.cpp)
@@ -677,6 +682,7 @@ if(BUILD_TESTING)
         src/WallpaperEngine/Testing/Cases/MouseCoordinates.cpp
         src/WallpaperEngine/Testing/Cases/CursorWorldPosition.cpp
         src/WallpaperEngine/Testing/Cases/PropertyParser.cpp
+        src/WallpaperEngine/Testing/Cases/UserShortcuts.cpp
         src/WallpaperEngine/Testing/Cases/DynamicValueParser.cpp
         src/WallpaperEngine/Testing/Cases/ColorBuilder.cpp
         src/WallpaperEngine/Testing/Cases/PulseAudioPlayingDetector.cpp

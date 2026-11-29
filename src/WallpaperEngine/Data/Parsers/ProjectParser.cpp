@@ -1,4 +1,5 @@
 #include <algorithm>
+#include <cctype>
 
 #include "ProjectParser.h"
 #include "WallpaperEngine/Logging/Log.h"
@@ -7,13 +8,17 @@
 
 #include "PropertyParser.h"
 #include "WallpaperEngine/Data/Model/Wallpaper.h"
+#include "WallpaperEngine/Data/Utils/UserDataKey.h"
 #include "WallpaperEngine/FileSystem/Container.h"
 
 using namespace WallpaperEngine::Data::Parsers;
+using WallpaperEngine::Data::Utils::sanitizeUserDataKey;
+using WallpaperEngine::Data::Utils::userDataKeyFromPath;
 
 static int backgroundId = 0;
 
-ProjectUniquePtr ProjectParser::parse (const JSON& data, AssetLocatorUniquePtr container) {
+ProjectUniquePtr
+ProjectParser::parse (const JSON& data, AssetLocatorUniquePtr container, const std::string& sourcePath) {
     const auto general = data.optional ("general");
     const auto workshopId = data.optional ("workshopid");
     auto actualWorkshopId = std::to_string (--backgroundId);
@@ -54,10 +59,13 @@ ProjectUniquePtr ProjectParser::parse (const JSON& data, AssetLocatorUniquePtr c
     // lowercase for consistency
     std::ranges::transform (type, type.begin (), tolower);
 
+    const std::string title = data.require<std::string> ("title", "Project title missing");
+
     auto result = std::make_unique<Project> (Project {
-	.title = data.require<std::string> ("title", "Project title missing"),
+	.title = title,
 	.type = parseType (type),
 	.workshopId = actualWorkshopId,
+	.userDataKey = makeUserDataKey (sourcePath, actualWorkshopId, title),
 	.supportsAudioProcessing = general.has_value () && general.value ().optional ("supportsaudioprocessing", false),
 	.properties = parseProperties (general),
 	.assetLocator = std::move (container),
@@ -82,6 +90,29 @@ Project::Type ProjectParser::parseType (const std::string& type) {
     }
 
     sLog.exception ("Unsupported project type ", type);
+}
+
+std::string ProjectParser::makeUserDataKey (
+    const std::string& sourcePath, const std::string& workshopId, const std::string& title
+) {
+    // The loaded path is trusted (the user selected it); project.json is not.
+    // Prefer it so a workshop item cannot claim another item's id or traverse
+    // out of the shortcuts directory.
+    std::string key = userDataKeyFromPath (sourcePath);
+
+    if (key.empty () && !workshopId.empty () && workshopId.front () != '-'
+	&& std::ranges::all_of (workshopId, [] (const unsigned char character) {
+	       return character >= '0' && character <= '9';
+	   })) {
+	key = workshopId;
+    }
+
+    if (key.empty ()) {
+	const std::string titleKey = sanitizeUserDataKey (title);
+	key = titleKey.empty () ? "local-unknown" : "local-" + titleKey;
+    }
+
+    return key;
 }
 
 Properties ProjectParser::parseProperties (const std::optional<JSON>& data) {

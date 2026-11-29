@@ -952,6 +952,7 @@ void CScene::dispatchCursorEvents () {
 
     if (leftDown && !this->m_mouseLeftDown) {
 	this->m_cursorPressTarget = target;
+	this->m_scriptEngine->beginPointerInteraction ();
 
 	if (target != nullptr) {
 	    this->m_scriptEngine->dispatchCursorEvent (*target, "cursorDown", worldPosition, targetLocal);

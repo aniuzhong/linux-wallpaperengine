@@ -68,7 +68,7 @@ PropertySharedPtr PropertyParser::parse (const JSON& it, const std::string& name
 	return parseTextInput (it, name);
     }
     if (type == "usershortcut") {
-	return parseTextInput (it, name);
+	return parseUserShortcut (it, name);
     }
 
     if (type.has_value () && type != "group") {
@@ -200,4 +200,13 @@ PropertySharedPtr PropertyParser::parseTextInput (const JSON& it, const std::str
 	},
 	value.is_string () ? value.get<std::string> () : value.dump ()
     );
+}
+
+PropertySharedPtr PropertyParser::parseUserShortcut (const JSON& it, const std::string& name) {
+    // User shortcuts have no meaningful project default; the actual target is
+    // stored per user/system and resolved from the shortcut configuration.
+    return std::make_shared<PropertyUserShortcut> (PropertyData {
+	.name = name,
+	.text = it.optional<std::string> ("text", ""),
+    });
 }

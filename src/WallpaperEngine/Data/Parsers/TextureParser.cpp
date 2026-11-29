@@ -1,11 +1,13 @@
 #include <cmath>
 #include <cstring>
+#include <string_view>
 
 #include <lz4.h>
 #include <nlohmann/json.hpp>
 
 #include "TextureParser.h"
 #include "WallpaperEngine/Data/Assets/Texture.h"
+#include "WallpaperEngine/Data/Utils/UserTexture.h"
 #include "WallpaperEngine/Logging/Log.h"
 
 using namespace WallpaperEngine::Data::Assets;
@@ -122,7 +124,9 @@ FrameSharedPtr TextureParser::parseFrame (const BinaryReader& file) {
     return result;
 }
 
-TextureMap TextureParser::parseTextureMap (const JSON& it) {
+namespace {
+TextureMap
+parseTextureMapInternal (const JSON& it, const std::function<std::string (const std::string&)>* iconResolver) {
     if (!it.is_array ()) {
 	return {};
     }
@@ -139,9 +143,33 @@ TextureMap TextureParser::parseTextureMap (const JSON& it) {
 
 	if (cur.is_object ()) {
 	    const auto nameIt = cur.find ("name");
-	    if (nameIt != cur.end () && nameIt->is_string ()) {
-		result.emplace (textureIndex, nameIt->get<std::string> ());
+
+	    if (nameIt == cur.end () || !nameIt->is_string ()) {
+		continue;
 	    }
+
+	    const std::string name = nameIt->get<std::string> ();
+
+	    if (name.empty ()) {
+		continue;
+	    }
+
+	    const auto typeIt = cur.find ("type");
+
+	    if (iconResolver != nullptr && typeIt != cur.end () && typeIt->is_string ()
+		&& typeIt->get<std::string> () == "usershortcut") {
+		const std::string icon = (*iconResolver) (name);
+
+		if (!icon.empty ()) {
+		    result.emplace (
+			textureIndex, WallpaperEngine::Data::Utils::UserTextureRegistry::registerFile (icon)
+		    );
+		}
+
+		continue;
+	    }
+
+	    result.emplace (textureIndex, name);
 	} else if (cur.is_string ()) {
 	    std::string texName = cur;
 	    if (!texName.empty ()) {
@@ -151,6 +179,15 @@ TextureMap TextureParser::parseTextureMap (const JSON& it) {
     }
 
     return result;
+}
+} // namespace
+
+TextureMap TextureParser::parseTextureMap (const JSON& it) { return parseTextureMapInternal (it, nullptr); }
+
+TextureMap TextureParser::parseUserTextureMap (
+    const JSON& it, const std::function<std::string (const std::string&)>& iconResolver
+) {
+    return parseTextureMapInternal (it, &iconResolver);
 }
 
 TextureFormat TextureParser::parseTextureFormat (uint32_t value) {

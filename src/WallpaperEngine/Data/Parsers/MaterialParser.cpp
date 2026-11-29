@@ -5,6 +5,7 @@
 #include "WallpaperEngine/Data/Model/Project.h"
 #include "WallpaperEngine/Data/Parsers/ShaderConstantParser.h"
 #include "WallpaperEngine/FileSystem/Container.h"
+#include "WallpaperEngine/Scripting/UserShortcuts.h"
 
 using namespace WallpaperEngine::Data::Parsers;
 using namespace WallpaperEngine::Data::Model;
@@ -88,7 +89,9 @@ MaterialPassUniquePtr MaterialParser::parsePass (const JSON& it, const Project& 
 						   : DepthwriteMode_Unknown,
 	.shader = it.require<std::string> ("shader", "Material pass must have a shader"),
 	.textures = textures.has_value () ? TextureParser::parseTextureMap (*textures) : TextureMap {},
-	.usertextures = usertextures.has_value () ? TextureParser::parseTextureMap (*usertextures) : TextureMap {},
+	.usertextures = usertextures.has_value ()
+	    ? WallpaperEngine::Scripting::UserShortcuts::resolveUserTextureMap (*usertextures, project)
+	    : TextureMap {},
 	.combos = combos.has_value () ? parseCombos (*combos) : ComboMap {},
 	.constants = constants.has_value () ? ShaderConstantParser::parse (*constants, project) : ShaderConstantMap {},
 	.userShaderValues = std::move (parsedUserShaderValues),

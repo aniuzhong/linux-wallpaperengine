@@ -1,7 +1,10 @@
 #include "EngineObject.h"
 #include "ScriptEngine.h"
+#include "UserShortcuts.h"
 #include "WallpaperEngine/Audio/AudioContext.h"
 #include "WallpaperEngine/Audio/Drivers/Recorders/PlaybackRecorder.h"
+#include "WallpaperEngine/Data/Model/Property.h"
+#include "WallpaperEngine/Data/Utils/ScopeGuard.h"
 #include "WallpaperEngine/Logging/Log.h"
 #include "WallpaperEngine/Render/Wallpapers/CScene.h"
 
@@ -20,7 +23,65 @@ std::map<uint32_t, EngineObject&> engineInstances;
 JSValue engine_set_value (JSContext* ctx, JSValueConst this_val, int argc, JSValueConst* argv) { return JS_EXCEPTION; }
 
 JSValue engine_open_user_shortcut (JSContext* ctx, JSValueConst this_val, int argc, JSValueConst* argv) {
-    return JS_UNDEFINED;
+    if (argc != 1 || !JS_IsString (argv[0])) {
+	return JS_NewBool (ctx, false);
+    }
+
+    JSClassID classId = 0;
+    auto* engine = static_cast<EngineObject*> (JS_GetAnyOpaque (this_val, &classId));
+
+    if (engine == nullptr) {
+	return JS_NewBool (ctx, false);
+    }
+
+    const char* name = JS_ToCString (ctx, argv[0]);
+
+    if (name == nullptr) {
+	return JS_EXCEPTION;
+    }
+
+    ScopeGuard guard ([ctx, name] { JS_FreeCString (ctx, name); });
+
+    ScriptEngine& scriptEngine = engine->getEngine ();
+
+    // Matches Wallpaper Engine: openUserShortcut is only valid from the
+    // cursorDown / cursorUp / cursorClick handlers.
+    if (!scriptEngine.isUserShortcutEventActive ()) {
+	sLog.debug ("openUserShortcut: called outside a cursor event, ignoring");
+	return JS_NewBool (ctx, false);
+    }
+
+    if (scriptEngine.hasAttemptedUserShortcut ()) {
+	scriptEngine.markUserShortcutLimitExceeded ();
+	return JS_ThrowInternalError (ctx, "openUserShortcut can only be called once per click");
+    }
+
+    const WallpaperEngine::Data::Model::Project& project = engine->getScene ().getProject ();
+    const auto property = project.properties.find (name);
+
+    // Only keys declared as type "usershortcut" are valid. This prevents a
+    // wallpaper from reaching arbitrary entries in the user's config file.
+    if (property == project.properties.end ()
+	|| dynamic_cast<const WallpaperEngine::Data::Model::PropertyUserShortcut*> (property->second.get ())
+	    == nullptr) {
+	sLog.debug ("openUserShortcut: \"", name, "\" is not a usershortcut property");
+	return JS_NewBool (ctx, false);
+    }
+
+    scriptEngine.markUserShortcutAttempted ();
+
+    const auto& shortcuts = UserShortcuts::lookup (project);
+    const auto it = shortcuts.find (name);
+
+    if (it == shortcuts.end ()) {
+	// no shortcut assigned to this slot: same as Wallpaper Engine when the
+	// user has not configured anything for it
+	sLog.debug ("openUserShortcut: slot \"", name, "\" has no shortcut configured");
+	return JS_NewBool (ctx, false);
+    }
+
+    sLog.debug ("openUserShortcut: launching slot \"", name, "\"");
+    return JS_NewBool (ctx, UserShortcuts::launch (it->second));
 }
 
 JSValue engine_register_asset (JSContext* ctx, JSValueConst this_val, int argc, JSValueConst* argv) {
@@ -327,7 +388,7 @@ EngineObject::EngineObject (ScriptEngine& engine, Render::Wallpapers::CScene& sc
     );
     JS_DefinePropertyValueStr (
 	this->m_engine.getContext (), this->m_instance, "openUserShortcut",
-	JS_NewCFunction (this->m_engine.getContext (), engine_open_user_shortcut, "openUserShortcut", 0),
+	JS_NewCFunction (this->m_engine.getContext (), engine_open_user_shortcut, "openUserShortcut", 1),
 	JS_PROP_ENUMERABLE
     );
     JS_DefinePropertyValueStr (

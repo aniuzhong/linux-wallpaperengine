@@ -17,10 +17,19 @@ using namespace WallpaperEngine::Data::Model;
  */
 class ProjectParser {
 public:
-    static ProjectUniquePtr parse (const JSON& data, AssetLocatorUniquePtr container);
+    /**
+     * @param data Parsed project.json
+     * @param container Asset locator for the project
+     * @param sourcePath Path the project was loaded from. Used to derive a
+     *        trusted, stable per-wallpaper user-data key.
+     */
+    static ProjectUniquePtr
+    parse (const JSON& data, AssetLocatorUniquePtr container, const std::string& sourcePath = {});
 
 private:
     static Project::Type parseType (const std::string& type);
     static Properties parseProperties (const std::optional<JSON>& data);
+    static std::string
+    makeUserDataKey (const std::string& sourcePath, const std::string& workshopId, const std::string& title);
 };
 } // namespace WallpaperEngine::Data::Parsers

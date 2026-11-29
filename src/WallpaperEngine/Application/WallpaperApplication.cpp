@@ -255,7 +255,7 @@ ProjectUniquePtr WallpaperApplication::loadBackground (const std::string& bg) {
 	this->m_screenShotTaken = false;
     }
 
-    return WallpaperEngine::Data::Parsers::ProjectParser::parse (json, std::move (container));
+    return WallpaperEngine::Data::Parsers::ProjectParser::parse (json, std::move (container), bg);
 }
 
 std::vector<std::size_t>

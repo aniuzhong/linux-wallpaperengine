@@ -7,6 +7,7 @@
 #include "Modules/VectorModule.h"
 #include "ScriptPropertiesObject.h"
 #include "ScriptableObject.h"
+#include "UserShortcuts.h"
 #include "WallpaperEngine/Audio/AudioContext.h"
 #include "WallpaperEngine/Audio/Drivers/Recorders/PlaybackRecorder.h"
 #include "WallpaperEngine/Data/Model/Property.h"
@@ -196,11 +197,27 @@ JSModuleDef* scriptengine_module_loader (JSContext* ctx, const char* module, voi
 
 JSValue ScriptEngine::userPropertiesToJs () const {
     JSValue result = JS_NewObject (this->m_context);
+    const UserShortcuts::ShortcutMap* shortcuts = nullptr;
 
     for (const auto& [name, property] : this->m_scene.getUserProperties ()) {
 	JSValue value;
 
-	if (property->getType () == DynamicValue::Vec4) {
+	if (dynamic_cast<const PropertyUserShortcut*> (property.get ()) != nullptr) {
+	    // Wallpaper Engine exposes user shortcuts as an object with
+	    // { isbound, file } so scripts can hide the element and render the
+	    // label. The target itself is never exposed to the wallpaper.
+	    if (shortcuts == nullptr) {
+		shortcuts = &UserShortcuts::lookup (this->m_scene.getProject ());
+	    }
+
+	    const auto shortcut = shortcuts->find (name);
+	    const bool bound = shortcut != shortcuts->end ();
+	    const std::string label = bound ? shortcut->second.displayLabel () : std::string {};
+
+	    value = JS_NewObject (this->m_context);
+	    JS_SetPropertyStr (this->m_context, value, "isbound", JS_NewBool (this->m_context, bound));
+	    JS_SetPropertyStr (this->m_context, value, "file", JS_NewString (this->m_context, label.c_str ()));
+	} else if (property->getType () == DynamicValue::Vec4) {
 	    // Wallpaper Engine exposes color properties as Vec3.
 	    const glm::vec3 color = property->getVec3 ();
 
@@ -935,6 +952,12 @@ void ScriptEngine::initialize () {
     }
 
     this->dispatchApplyUserProperties ();
+    this->m_hasUserShortcutProperties
+	= std::ranges::any_of (this->m_scene.getUserProperties (), [] (const auto& entry) {
+	      return dynamic_cast<const PropertyUserShortcut*> (entry.second.get ()) != nullptr;
+	  });
+    this->m_userShortcutRevision = UserShortcuts::revision (this->m_scene.getProject ());
+    this->m_lastUserShortcutCheck = std::chrono::steady_clock::now ();
     this->m_runningModule = nullptr;
 }
 
@@ -978,6 +1001,31 @@ void ScriptEngine::dispatchApplyUserProperties () {
     JS_FreeValue (ctx, properties);
 }
 
+void ScriptEngine::refreshUserShortcuts () {
+    if (!this->m_sceneReady || !this->m_hasUserShortcutProperties) {
+	return;
+    }
+
+    const auto now = std::chrono::steady_clock::now ();
+
+    if (now - this->m_lastUserShortcutCheck < std::chrono::seconds (1)) {
+	return;
+    }
+
+    this->m_lastUserShortcutCheck = now;
+
+    const UserShortcuts::Revision revision = UserShortcuts::revision (this->m_scene.getProject ());
+
+    if (revision == this->m_userShortcutRevision) {
+	return;
+    }
+
+    // Keep the revision even if the new file is empty, otherwise a deleted
+    // file would trigger a dispatch every second.
+    this->m_userShortcutRevision = revision;
+    this->dispatchApplyUserProperties ();
+}
+
 bool ScriptEngine::hasCursorHandler (ScriptableObject& object) const {
     for (const auto& module : this->m_scriptModules | std::views::values) {
 	if (!module.disabled && module.object == &object && module.cursorHandlerMask != 0) {
@@ -992,6 +1040,10 @@ void ScriptEngine::dispatchCursorEvent (
     ScriptableObject& object, const char* name, const glm::vec3& worldPosition, const glm::vec2& localPosition
 ) {
     const uint32_t handlerBit = cursorHandlerBit (name);
+
+    // Only these three events are allowed to call openUserShortcut.
+    this->m_userShortcutEventActive = std::strcmp (name, "cursorDown") == 0 || std::strcmp (name, "cursorUp") == 0
+	|| std::strcmp (name, "cursorClick") == 0;
 
     for (auto& module : this->m_scriptModules | std::views::values) {
 	if (module.disabled || module.object != &object || (module.cursorHandlerMask & handlerBit) == 0) {
@@ -1011,16 +1063,22 @@ void ScriptEngine::dispatchCursorEvent (
 
 	this->activateModule (module);
 	JSValue result = this->call (module.module, 1, &event, name);
+	const bool userShortcutLimitExceeded = this->consumeUserShortcutLimitExceeded ();
 
 	if (JS_IsException (result)) {
 	    const std::string context = std::string (name) + " " + module.key;
 	    logJSException (this->m_context, context.c_str ());
-	    this->disableModule (module, "cursor handler failure: " + context);
+
+	    if (!userShortcutLimitExceeded) {
+		this->disableModule (module, "cursor handler failure: " + context);
+	    }
 	}
 
 	JS_FreeValue (this->m_context, result);
 	JS_FreeValue (this->m_context, event);
     }
+
+    this->m_userShortcutEventActive = false;
 }
 
 void ScriptEngine::removeScriptsForObject (ScriptableObject& object) {
@@ -1220,6 +1278,9 @@ void ScriptEngine::queueScript (const std::string& key, DynamicValue& currentVal
 void ScriptEngine::tick () {
     // run intervals
     this->m_engineObject->tick ();
+
+    // apply edits to the user shortcut configuration while the wallpaper runs
+    this->refreshUserShortcuts ();
 
     // run any pending notifications
 
