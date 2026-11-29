@@ -14,6 +14,13 @@ ReadStreamSharedPtr VirtualAdapter::open (const std::filesystem::path& path) con
 	throw std::filesystem::filesystem_error ("Cannot find file", path, std::error_code ());
     }
 
+    // the stream is shared between every open() of the same entry, so rewind
+    // it here: the first reader drains it to EOF and any later readString of
+    // the same virtual file must not come back empty (the HDR bloom chain,
+    // for example, loads its patched shader once per pass).
+    file->second->clear ();
+    file->second->seekg (0, std::ios_base::beg);
+
     return file->second;
 }
 
