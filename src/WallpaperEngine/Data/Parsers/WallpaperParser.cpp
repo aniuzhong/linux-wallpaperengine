@@ -135,6 +135,15 @@ SceneUniquePtr WallpaperParser::parseScene (const JSON& file, Project& project) 
                     .strength = general.user ("bloomstrength", properties, 0.0f),
                     .threshold = general.user ("bloomthreshold", properties, 0.0f),
                     .hdr = hdrBloom,
+                    .tint = general.user ("bloomtint", properties, glm::vec3 (1.0f)),
+                    // HDR bloom (Ultra post-processing) parameters. Defaults match
+                    // the Wallpaper Engine editor so scenes that only carry the
+                    // bloomhdr* block still behave like the editor's preview.
+                    .hdrStrength = general.user ("bloomhdrstrength", properties, 2.0f),
+                    .hdrScatter = general.user ("bloomhdrscatter", properties, 1.619f),
+                    .hdrIterations = general.user ("bloomhdriterations", properties, 8),
+                    .hdrThreshold = general.user ("bloomhdrthreshold", properties, 1.0f),
+                    .hdrFeather = general.user ("bloomhdrfeather", properties, 0.1f),
                 },
                 .parallax = {
                     .enabled = general.user ("cameraparallax", properties, false),

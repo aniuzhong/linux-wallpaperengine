@@ -65,13 +65,25 @@ struct SceneData {
 	    /** Bloom's threshold to pass onto the shader */
 	    UserSettingUniquePtr threshold;
 	    /**
-	     * Enables the additional HDR bloom available with Ultra
-	     * post-processing. This does not replace the normal bloom configured
-	     * through enabled/strength/threshold: Wallpaper Engine keeps normal
-	     * bloom active for users without Ultra post-processing, HDR bloom is
-	     * an extra quality tier on top of it.
+	     * Scene supports the HDR bloom tier. Wallpaper Engine uses this
+	     * instead of the normal bloom chain when Ultra post-processing is
+	     * selected; enabled/strength/threshold still describe the normal
+	     * bloom for users without Ultra.
 	     */
 	    bool hdr = false;
+	    /** Bloom tint shared by the normal and HDR chains (bloomtint) */
+	    UserSettingUniquePtr tint;
+	    /**
+	     * HDR bloom parameters (scene.json bloomhdr* fields). They drive
+	     * Wallpaper Engine's float-target mip chain (hdr_downsample/
+	     * hdr_upsample materials) and are user-property aware, same as the
+	     * standard bloom values.
+	     */
+	    UserSettingUniquePtr hdrStrength; /** bloomhdrstrength */
+	    UserSettingUniquePtr hdrScatter; /** bloomhdrscatter */
+	    UserSettingUniquePtr hdrIterations; /** bloomhdriterations */
+	    UserSettingUniquePtr hdrThreshold; /** bloomhdrthreshold */
+	    UserSettingUniquePtr hdrFeather; /** bloomhdrfeather (threshold smoothing) */
 	} bloom;
 	/**
 	 * Parallax effect configuration
