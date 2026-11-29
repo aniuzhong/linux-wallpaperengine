@@ -581,6 +581,15 @@ void CPass::setBlendingMode (BlendingMode blendingmode) { this->m_blendingmode =
 
 BlendingMode CPass::getBlendingMode () const { return this->m_blendingmode; }
 
+void CPass::refreshTextures () {
+    // Resolve "previous" bindings against the resized layer texture instead of
+    // the previous frame's FBO, which may have just been reallocated.
+    const auto previousInput = this->m_previousInput;
+    this->m_previousInput = nullptr;
+    this->setupTextureUniforms ();
+    this->m_previousInput = previousInput;
+}
+
 void CPass::setTexCoord (GLuint texcoord) { this->a_TexCoord = texcoord; }
 
 void CPass::setPosition (GLuint position) { this->a_Position = position; }
@@ -734,8 +743,12 @@ void CPass::setupShaders () {
 
     // first setup the default values, these will be overwritten by future values
     this->setupShaderVariables ();
-    // setup uniforms
+    // setup uniforms (object defaults such as g_UserAlpha)
     this->setupUniforms ();
+    // Re-apply scene effect overrides after the object defaults. Without this
+    // an effect's "alpha" constant is clobbered by the layer's alpha, which
+    // makes opacity effects (text and image) ignore their slider.
+    this->applyOverrideConstants ();
     // setup attributes too
     this->setupAttributes ();
     // get information from the program, like uniforms, etc
@@ -1109,6 +1122,10 @@ void CPass::setupShaderVariables () {
 	}
     }
 
+    this->applyShaderConstants ();
+}
+
+void CPass::applyShaderConstants () {
     // apply usershadervalues (project property name -> shader material identifier,
     // e.g. eagleflag maps schemecolor/flagcolor1/flagcolor2 to color1/color2/color3),
     // the uniform references the property's storage so runtime changes stay live
@@ -1143,7 +1160,9 @@ void CPass::setupShaderVariables () {
 	ShaderVariable* var = vertex == nullptr ? fragment : vertex;
 	this->addUniform (var, value->value.get ());
     }
+}
 
+void CPass::applyOverrideConstants () {
     // apply override constants (highest priority, overrides both defaults and pass constants)
     for (const auto& [name, value] : this->m_override.constants) {
 	const auto [vertex, fragment] = this->m_shader->findParameter (name);

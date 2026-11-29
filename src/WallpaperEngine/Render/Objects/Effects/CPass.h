@@ -52,6 +52,8 @@ public:
     void setViewProjectionMatrix (const glm::mat4* viewProjection);
     void setBlendingMode (BlendingMode blendingmode);
     [[nodiscard]] BlendingMode getBlendingMode () const;
+    /** Re-resolve cached FBO textures after their provider was resized. */
+    void refreshTextures ();
     [[nodiscard]] std::shared_ptr<const CFBO> resolveFBO (const std::string& name) const;
 
     [[nodiscard]] std::shared_ptr<const FBOProvider> getFBOProvider () const;
@@ -142,6 +144,14 @@ private:
     void setupShaders ();
     void setupShaderVariables ();
     void setupUniforms ();
+    /** Applies usershadervalues and material constants; overrides are applied separately. */
+    void applyShaderConstants ();
+    /**
+     * Re-applies override constants after setupUniforms so an explicit effect
+     * constant (for example the opacity effect's `alpha`) wins over the
+     * renderable's default alpha.
+     */
+    void applyOverrideConstants ();
     void setupTextureUniforms ();
     void setupAttributes ();
     void addAttribute (const std::string& name, GLint type, GLint elements, const GLuint* value);

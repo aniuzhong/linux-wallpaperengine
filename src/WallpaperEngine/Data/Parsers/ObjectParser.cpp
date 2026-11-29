@@ -256,6 +256,8 @@ LightObjectUniquePtr ObjectParser::parseLight (const JSON& it, const Project& pr
 }
 
 TextUniquePtr ObjectParser::parseText (const JSON& it, const Project& project, ObjectData base) {
+    const auto& effects = it.optional ("effects");
+
     return std::make_unique<Text> (
 	std::move (base),
 	TextData {
@@ -273,6 +275,7 @@ TextUniquePtr ObjectParser::parseText (const JSON& it, const Project& project, O
 	    .verticalalign = it.optional ("verticalalign", std::string ("center")),
 	    .anchor = it.optional ("anchor", std::string ()),
 	    .padding = it.optional ("padding", glm::vec2 (0.0f)),
+	    .effects = effects.has_value () ? parseEffects (*effects, project) : std::vector<ImageEffectUniquePtr> {},
 	}
     );
 }

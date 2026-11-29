@@ -1,8 +1,10 @@
 #include "CText.h"
 
 #include <algorithm>
+#include <cmath>
 #include <cstddef>
 #include <filesystem>
+#include <sstream>
 #include <vector>
 
 #include <ft2build.h>
@@ -15,8 +17,10 @@
 #include "WallpaperEngine/Data/Model/Object.h"
 #include "WallpaperEngine/Data/Model/UserSetting.h"
 #include "WallpaperEngine/Logging/Log.h"
+#include "WallpaperEngine/Render/CFBO.h"
 #include "WallpaperEngine/Render/Camera.h"
 #include "WallpaperEngine/Render/Objects/CImage.h"
+#include "WallpaperEngine/Render/Objects/Effects/EffectChain.h"
 #include "WallpaperEngine/Render/Utils/CompositionLayer.h"
 #include "WallpaperEngine/Render/Utils/TextDecoder.h"
 #include "WallpaperEngine/Render/Utils/TextLayout.h"
@@ -33,6 +37,99 @@ const std::vector<std::string> kFontCandidates = {
     "/usr/share/fonts/TTF/DejaVuSans.ttf",
     "/usr/share/fonts/dejavu/DejaVuSans.ttf",
     "/usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf",
+};
+
+// CText is not material-based, but CRenderable/CPass need a material
+// reference. Effect passes come from the effect files themselves; this dummy
+// material is never rendered.
+const Material kTextDummyMaterial = { .filename = "<text>", .passes = {} };
+
+const glm::vec3 kIdentityColor3 = { 1.0f, 1.0f, 1.0f };
+const glm::vec4 kIdentityColor4 = { 1.0f, 1.0f, 1.0f, 1.0f };
+const float kIdentityFloat = 1.0f;
+
+// Text boxes are rounded up to this many pixels. Dynamic text changes width
+// frequently; quantizing keeps the glyph/effect FBOs stable between frames.
+constexpr float kTextBoxQuantum = 64.0f;
+
+int quantizeTextBox (const float value) {
+    return static_cast<int> (std::ceil (std::max (1.0f, value) / kTextBoxQuantum) * kTextBoxQuantum);
+}
+
+/**
+ * Restores the GL state that text/effect rendering changes. Effect passes set
+ * their own state, and the previous CImage path relied on the next pass doing
+ * the same; keeping the text path self-contained avoids leaking depth/cull/blend
+ * state into unrelated objects.
+ */
+class ScopedRenderState {
+public:
+    ScopedRenderState () {
+	glGetIntegerv (GL_FRAMEBUFFER_BINDING, &this->m_framebuffer);
+	glGetIntegerv (GL_VIEWPORT, this->m_viewport);
+	glGetBooleanv (GL_COLOR_WRITEMASK, this->m_colorMask);
+	glGetIntegerv (GL_BLEND_SRC_RGB, &this->m_blendSrcRGB);
+	glGetIntegerv (GL_BLEND_DST_RGB, &this->m_blendDstRGB);
+	glGetIntegerv (GL_BLEND_SRC_ALPHA, &this->m_blendSrcAlpha);
+	glGetIntegerv (GL_BLEND_DST_ALPHA, &this->m_blendDstAlpha);
+	glGetBooleanv (GL_DEPTH_WRITEMASK, &this->m_depthMask);
+	glGetIntegerv (GL_DEPTH_FUNC, &this->m_depthFunc);
+	this->m_depthTest = glIsEnabled (GL_DEPTH_TEST);
+	this->m_cullFace = glIsEnabled (GL_CULL_FACE);
+	this->m_blend = glIsEnabled (GL_BLEND);
+    }
+
+    ~ScopedRenderState () {
+	this->restoreFramebuffer ();
+	glColorMask (this->m_colorMask[0], this->m_colorMask[1], this->m_colorMask[2], this->m_colorMask[3]);
+	glDepthMask (this->m_depthMask);
+	glDepthFunc (static_cast<GLenum> (this->m_depthFunc));
+	glBlendFuncSeparate (
+	    static_cast<GLenum> (this->m_blendSrcRGB), static_cast<GLenum> (this->m_blendDstRGB),
+	    static_cast<GLenum> (this->m_blendSrcAlpha), static_cast<GLenum> (this->m_blendDstAlpha)
+	);
+
+	if (this->m_depthTest) {
+	    glEnable (GL_DEPTH_TEST);
+	} else {
+	    glDisable (GL_DEPTH_TEST);
+	}
+
+	if (this->m_cullFace) {
+	    glEnable (GL_CULL_FACE);
+	} else {
+	    glDisable (GL_CULL_FACE);
+	}
+
+	if (this->m_blend) {
+	    glEnable (GL_BLEND);
+	} else {
+	    glDisable (GL_BLEND);
+	}
+    }
+
+    /** Restores the framebuffer/viewport before compositing the effect result. */
+    void restoreFramebuffer () const {
+	glBindFramebuffer (GL_FRAMEBUFFER, static_cast<GLuint> (this->m_framebuffer));
+	glViewport (this->m_viewport[0], this->m_viewport[1], this->m_viewport[2], this->m_viewport[3]);
+    }
+
+    ScopedRenderState (const ScopedRenderState&) = delete;
+    ScopedRenderState& operator= (const ScopedRenderState&) = delete;
+
+private:
+    GLint m_framebuffer = 0;
+    GLint m_viewport[4] = {};
+    GLboolean m_colorMask[4] = {};
+    GLint m_blendSrcRGB = GL_SRC_ALPHA;
+    GLint m_blendDstRGB = GL_ONE_MINUS_SRC_ALPHA;
+    GLint m_blendSrcAlpha = GL_SRC_ALPHA;
+    GLint m_blendDstAlpha = GL_ONE_MINUS_SRC_ALPHA;
+    GLboolean m_depthMask = GL_TRUE;
+    GLint m_depthFunc = GL_LESS;
+    GLboolean m_depthTest = GL_FALSE;
+    GLboolean m_cullFace = GL_FALSE;
+    GLboolean m_blend = GL_FALSE;
 };
 
 const char* kVertexShader = R"glsl(
@@ -132,7 +229,12 @@ GLuint compileShader (GLenum type, const char* source) {
 } // namespace
 
 CText::CText (Wallpapers::CScene& scene, const Text& text) :
-    CObject (scene, text), ScriptableObject (scene, text), m_text (text) {
+    CObject (scene, text), CRenderable (scene, text, kTextDummyMaterial), Scripting::ScriptableObject (scene, text),
+    m_text (text) {
+    // Texture-animation commands issued by scripts during base construction
+    // are replayed once the renderable is fully attached.
+    this->attachRenderable (this);
+
     this->registerProperty ("color", *text.color->value);
     this->registerProperty ("alpha", *text.alpha->value);
     this->registerProperty ("origin", *text.origin->value);
@@ -157,6 +259,13 @@ CText::~CText () {
 	this->getScene ().getScriptEngine ().destroyLayer (m_layerHandle);
 	m_layerHandle = Scripting::kInvalidLayerHandle;
     }
+
+    // The chain owns CPass instances that point at this renderable and the
+    // base text FBO, so tear it down before any of those resources.
+    this->m_effectChain.reset ();
+    this->m_textFBO.reset ();
+    this->m_texture.reset ();
+
     if (m_vbo != 0) {
 	glDeleteBuffers (1, &m_vbo);
     }
@@ -166,8 +275,11 @@ CText::~CText () {
     if (m_program != 0) {
 	glDeleteProgram (m_program);
     }
-    if (m_texture != 0) {
-	glDeleteTextures (1, &m_texture);
+    if (m_effectProgram != 0) {
+	glDeleteProgram (m_effectProgram);
+    }
+    if (m_glyphTexture != 0) {
+	glDeleteTextures (1, &m_glyphTexture);
     }
     if (m_ftFace != nullptr) {
 	FT_Done_Face (m_ftFace);
@@ -178,6 +290,18 @@ CText::~CText () {
 }
 
 bool CText::isVisible () const { return this->m_text.visible->value->getBool (); }
+
+const float& CText::getBrightness () const { return kIdentityFloat; }
+
+const float& CText::getUserAlpha () const { return kIdentityFloat; }
+
+const float& CText::getAlpha () const { return kIdentityFloat; }
+
+const glm::vec3& CText::getColor () const { return kIdentityColor3; }
+
+const glm::vec4& CText::getColor4 () const { return kIdentityColor4; }
+
+const glm::vec3& CText::getCompositeColor () const { return kIdentityColor3; }
 
 void CText::setup () {
     const bool scripted = m_text.text->value->getScriptSource ().has_value ();
@@ -212,7 +336,147 @@ void CText::setup () {
 	initScriptLayer ();
     }
 
-    m_valid = m_texture != 0 && m_program != 0 && m_vao != 0;
+    // Effects are set up lazily on the first visible render: hidden language
+    // layers, for example, should not allocate FBOs or compile effect shaders.
+    m_valid = m_glyphTexture != 0 && m_program != 0 && m_vao != 0;
+}
+
+void CText::setupEffects () {
+    if (this->m_effectsInitialized || m_text.effects.empty ()) {
+	return;
+    }
+
+    const bool hasVisibleEffect = std::ranges::any_of (m_text.effects, [] (const auto& effect) {
+	return effect != nullptr && effect->visible->value->getBool () && effect->effect != nullptr;
+    });
+
+    // Do not mark the layer as initialized when all effects are hidden: a
+    // script may make one visible later, and setup should be retried then.
+    if (!hasVisibleEffect) {
+	return;
+    }
+
+    // Do not retry every frame when a shader/framebuffer cannot be created.
+    this->m_effectsInitialized = true;
+
+    // This runs from the first visible render, so creating FBOs/shader programs
+    // must not leave the caller's framebuffer/viewport behind.
+    ScopedRenderState renderState;
+
+    this->buildEffectShader ();
+
+    if (this->m_effectProgram == 0) {
+	sLog.error ("CText: effects disabled for '", m_text.name, "' because the composite shader failed");
+	return;
+    }
+
+    this->ensureEffectResources ();
+
+    if (this->m_textFBO == nullptr) {
+	return;
+    }
+
+    this->m_effectChain = std::make_unique<Effects::EffectChain> (*this, m_text.effects, this->m_effectSize);
+    this->m_effectChain->registerScripts ([this] (const std::string& key, DynamicValue& value) {
+	this->registerValueScript (key, value);
+    });
+
+    if (!this->m_effectChain->hasPasses ()) {
+	this->m_effectChain.reset ();
+	this->m_textFBO.reset ();
+	this->m_texture.reset ();
+    }
+}
+
+void CText::ensureEffectResources () {
+    if (m_text.effects.empty () || m_effectProgram == 0) {
+	return;
+    }
+
+    const glm::vec2 size = {
+	std::max (1.0f, std::ceil (m_quadSize.x)),
+	std::max (1.0f, std::ceil (m_quadSize.y)),
+    };
+
+    if (this->m_textFBO != nullptr && this->m_effectSize == size) {
+	return;
+    }
+
+    this->m_effectSize = size;
+
+    std::ostringstream name;
+    name << "_rt_textGlyph_" << this->getId ();
+    this->m_textFBO = this->create (name.str (), TextureFormat_ARGB8888, TextureFlags_ClampUVs, 1.0f, size, size);
+    this->m_texture = this->m_textFBO;
+
+    if (this->m_effectChain != nullptr) {
+	this->m_effectChain->setSize (size);
+    }
+}
+
+void CText::renderTextToFBO () {
+    if (this->m_textFBO == nullptr) {
+	return;
+    }
+
+    const auto width = static_cast<float> (this->m_textFBO->getRealWidth ());
+    const auto height = static_cast<float> (this->m_textFBO->getRealHeight ());
+
+    glBindFramebuffer (GL_FRAMEBUFFER, this->m_textFBO->getFramebuffer ());
+    glViewport (0, 0, static_cast<GLsizei> (width), static_cast<GLsizei> (height));
+    glDisable (GL_DEPTH_TEST);
+    glDisable (GL_CULL_FACE);
+    glDisable (GL_BLEND);
+    glColorMask (true, true, true, true);
+    GLfloat previousClearColor[4] = {};
+    glGetFloatv (GL_COLOR_CLEAR_VALUE, previousClearColor);
+    glClearColor (0.0f, 0.0f, 0.0f, 0.0f);
+    glClear (GL_COLOR_BUFFER_BIT);
+    glClearColor (previousClearColor[0], previousClearColor[1], previousClearColor[2], previousClearColor[3]);
+
+    // The glyph quad is centered around the origin in its local pixel space.
+    // Its color is baked into the FBO; only the layer alpha is applied when
+    // the effect result is composited, so effect passes cannot double-tint.
+    glm::vec4 color = this->resolveDrawColor ();
+    color.a = 1.0f;
+
+    const glm::mat4 mvp = glm::ortho (-width * 0.5f, width * 0.5f, -height * 0.5f, height * 0.5f, -1.0f, 1.0f);
+    this->drawTexturedQuad (mvp, color, this->m_program, this->m_glyphTexture, false);
+}
+
+void CText::renderWithEffects (const glm::mat4& mvp) {
+    // Capture before ensureEffectResources(): resizing FBOs binds/creates
+    // framebuffers and must not become the destination we restore to.
+    ScopedRenderState renderState;
+
+    this->ensureEffectResources ();
+
+    if (this->m_effectChain == nullptr || !this->m_effectChain->hasPasses () || this->m_effectProgram == 0) {
+	// FBO creation during ensureEffectResources() may have left a text
+	// framebuffer bound; return to the caller's target before the direct draw.
+	renderState.restoreFramebuffer ();
+	this->draw (mvp, this->resolveDrawColor ());
+	return;
+    }
+
+    this->renderTextToFBO ();
+    this->m_effectChain->render (this->m_textFBO);
+
+    // The effect chain leaves its last target bound; composite into the
+    // framebuffer that was active before the text layer started.
+    renderState.restoreFramebuffer ();
+
+    const auto output = this->m_effectChain->getOutputTexture ();
+
+    if (output == nullptr) {
+	this->draw (mvp, this->resolveDrawColor ());
+	return;
+    }
+
+    // Color was baked into the base FBO. Apply only the layer alpha here so
+    // opacity/glow/blur effects do not multiply the text color a second time.
+    glm::vec4 finalColor = { 1.0f, 1.0f, 1.0f, this->resolveDrawColor ().a };
+    this->drawEffectTexture (mvp, finalColor);
 }
 
 bool CText::initFreeType () {
@@ -332,6 +596,8 @@ void CText::rebuildTextureFrom (const std::string& text) {
     };
 
     TextLayoutOptions layoutOptions;
+    layoutOptions.paddingX = static_cast<int> (std::max (0.0f, std::round (m_text.padding.x)));
+    layoutOptions.paddingY = static_cast<int> (std::max (0.0f, std::round (m_text.padding.y)));
 
     if (m_text.alignment == "left") {
 	layoutOptions.alignment = TextAlignment::Left;
@@ -346,6 +612,32 @@ void CText::rebuildTextureFrom (const std::string& text) {
     }
 
     const std::vector<std::u32string> lines = decodeLines (text);
+
+    // Measure without a fixed box first so dynamic text can grow the stable
+    // layout box when needed (but never shrink it back on shorter strings).
+    TextLayoutOptions measureOptions = layoutOptions;
+    measureOptions.boxWidth = 0;
+    measureOptions.boxHeight = 0;
+    const TextLayout measured = layoutLines (lines, fontMetrics, measureOptions, measureGlyph);
+
+    // Anchors follow the glyph content, not the padding/stable box. This keeps
+    // top/bottom-anchored text at the same scene position as before the box
+    // was introduced while the box can still grow for effect FBO stability.
+    m_contentSize = {
+	std::max (0, measured.width - 2 * layoutOptions.paddingX),
+	std::max (0, measured.height - 2 * layoutOptions.paddingY),
+    };
+
+    const int authoredWidth = static_cast<int> (std::max (0.0f, std::ceil (m_text.size.x)));
+    const int authoredHeight = static_cast<int> (std::max (0.0f, std::ceil (m_text.size.y)));
+    const int requiredWidth = std::max (authoredWidth, measured.width);
+    const int requiredHeight = std::max (authoredHeight, measured.height);
+
+    m_boxSize.x = std::max (m_boxSize.x, static_cast<float> (quantizeTextBox (static_cast<float> (requiredWidth))));
+    m_boxSize.y = std::max (m_boxSize.y, static_cast<float> (quantizeTextBox (static_cast<float> (requiredHeight))));
+
+    layoutOptions.boxWidth = static_cast<int> (m_boxSize.x);
+    layoutOptions.boxHeight = static_cast<int> (m_boxSize.y);
     const TextLayout layout = layoutLines (lines, fontMetrics, layoutOptions, measureGlyph);
 
     std::vector<uint8_t> pixels (static_cast<size_t> (layout.width) * layout.height, 0);
@@ -386,11 +678,11 @@ void CText::rebuildTextureFrom (const std::string& text) {
 	}
     }
 
-    const bool firstUpload = (m_texture == 0);
+    const bool firstUpload = (m_glyphTexture == 0);
     if (firstUpload) {
-	glGenTextures (1, &m_texture);
+	glGenTextures (1, &m_glyphTexture);
     }
-    glBindTexture (GL_TEXTURE_2D, m_texture);
+    glBindTexture (GL_TEXTURE_2D, m_glyphTexture);
     glPixelStorei (GL_UNPACK_ALIGNMENT, 1);
     glTexImage2D (GL_TEXTURE_2D, 0, GL_RED, layout.width, layout.height, 0, GL_RED, GL_UNSIGNED_BYTE, pixels.data ());
     if (firstUpload) {
@@ -440,6 +732,56 @@ void CText::buildShader () {
     m_uMVP = glGetUniformLocation (m_program, "uMVP");
     m_uColor = glGetUniformLocation (m_program, "uColor");
     m_uTexture = glGetUniformLocation (m_program, "uTexture");
+}
+
+void CText::buildEffectShader () {
+    constexpr const char* kEffectFragmentShader = R"glsl(
+#version 330 core
+in vec2 vUV;
+uniform sampler2D uTexture;
+uniform vec4 uColor;
+out vec4 FragColor;
+void main() {
+    vec4 c = texture(uTexture, vUV);
+    FragColor = vec4(c.rgb * uColor.rgb, c.a * uColor.a);
+}
+)glsl";
+
+    GLuint vs = compileShader (GL_VERTEX_SHADER, kVertexShader);
+    GLuint fs = compileShader (GL_FRAGMENT_SHADER, kEffectFragmentShader);
+
+    if (vs == 0 || fs == 0) {
+	if (vs) {
+	    glDeleteShader (vs);
+	}
+	if (fs) {
+	    glDeleteShader (fs);
+	}
+	return;
+    }
+
+    m_effectProgram = glCreateProgram ();
+    glAttachShader (m_effectProgram, vs);
+    glAttachShader (m_effectProgram, fs);
+    glLinkProgram (m_effectProgram);
+    glDeleteShader (vs);
+    glDeleteShader (fs);
+
+    GLint status = GL_FALSE;
+    glGetProgramiv (m_effectProgram, GL_LINK_STATUS, &status);
+
+    if (status != GL_TRUE) {
+	char log[1024];
+	glGetProgramInfoLog (m_effectProgram, sizeof (log), nullptr, log);
+	sLog.error ("CText effect program link failed: ", log);
+	glDeleteProgram (m_effectProgram);
+	m_effectProgram = 0;
+	return;
+    }
+
+    m_effectUMVP = glGetUniformLocation (m_effectProgram, "uMVP");
+    m_effectUColor = glGetUniformLocation (m_effectProgram, "uColor");
+    m_effectUTexture = glGetUniformLocation (m_effectProgram, "uTexture");
 }
 
 void CText::uploadQuadVertices () {
@@ -504,6 +846,9 @@ bool CText::prepareFrame () {
 	}
 
 	m_lastPixelSize = pixelSize;
+	// A font-size change may legitimately make the box smaller; dynamic text
+	// width changes at the same size stay grow-only.
+	m_boxSize = { 0.0f, 0.0f };
 	rebuildTextureFrom (renderedText);
     } else if (renderedText != m_lastRenderedText) {
 	rebuildTextureFrom (renderedText);
@@ -523,16 +868,19 @@ glm::vec4 CText::resolveDrawColor () const {
 glm::vec3 CText::anchorOffset (const glm::vec3& scale, bool topIsPositive) const {
     glm::vec3 result = { 0.0f, 0.0f, 0.0f };
 
+    // Use the glyph content instead of the stable layout box. Padding and the
+    // 64px quantization are render-target details and must not move anchored
+    // text relative to the scene.
     if (m_text.anchor.find ("left") != std::string::npos) {
-	result.x += m_quadSize.x * scale.x * 0.5f;
+	result.x += m_contentSize.x * scale.x * 0.5f;
     } else if (m_text.anchor.find ("right") != std::string::npos) {
-	result.x -= m_quadSize.x * scale.x * 0.5f;
+	result.x -= m_contentSize.x * scale.x * 0.5f;
     }
 
     if (m_text.anchor.find ("top") != std::string::npos) {
-	result.y += (topIsPositive ? 1.0f : -1.0f) * m_quadSize.y * scale.y * 0.5f;
+	result.y += (topIsPositive ? 1.0f : -1.0f) * m_contentSize.y * scale.y * 0.5f;
     } else if (m_text.anchor.find ("bottom") != std::string::npos) {
-	result.y += (topIsPositive ? -1.0f : 1.0f) * m_quadSize.y * scale.y * 0.5f;
+	result.y += (topIsPositive ? -1.0f : 1.0f) * m_contentSize.y * scale.y * 0.5f;
     }
 
     return result;
@@ -545,6 +893,10 @@ void CText::render () {
 
     if (!prepareFrame ()) {
 	return;
+    }
+
+    if (!m_text.effects.empty () && !m_effectsInitialized) {
+	this->setupEffects ();
     }
 
 #if !NDEBUG
@@ -594,7 +946,11 @@ void CText::render () {
 
     const glm::mat4 mvp = camera.getProjection () * camera.getLookAt () * model;
 
-    this->draw (mvp, this->resolveDrawColor ());
+    if (this->m_effectChain != nullptr && this->m_effectChain->hasPasses ()) {
+	this->renderWithEffects (mvp);
+    } else {
+	this->draw (mvp, this->resolveDrawColor ());
+    }
 
 #if !NDEBUG
     glPopDebugGroup ();
@@ -608,6 +964,10 @@ void CText::renderLocal (float width, float height) {
 
     if (!prepareFrame ()) {
 	return;
+    }
+
+    if (!m_text.effects.empty () && !m_effectsInitialized) {
+	this->setupEffects ();
     }
 
     const glm::vec3 localOrigin = m_text.origin->value->getVec3 ();
@@ -624,20 +984,64 @@ void CText::renderLocal (float width, float height) {
     model = glm::scale (model, localScale);
 
     const glm::mat4 mvp = glm::ortho (0.0f, width, 0.0f, height, -1.0f, 1.0f) * model;
-    this->draw (mvp, this->resolveDrawColor ());
+
+    if (this->m_effectChain != nullptr && this->m_effectChain->hasPasses ()) {
+	this->renderWithEffects (mvp);
+    } else {
+	this->draw (mvp, this->resolveDrawColor ());
+    }
 }
 
 void CText::draw (const glm::mat4& mvp, const glm::vec4& color) {
-    glEnable (GL_BLEND);
-    glBlendFunc (GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+    this->drawTexturedQuad (mvp, color, this->m_program, this->m_glyphTexture, true);
+}
 
-    glUseProgram (m_program);
-    glUniformMatrix4fv (m_uMVP, 1, GL_FALSE, glm::value_ptr (mvp));
-    glUniform4f (m_uColor, color.r, color.g, color.b, color.a);
+void CText::drawEffectTexture (const glm::mat4& mvp, const glm::vec4& color) {
+    if (this->m_effectChain == nullptr) {
+	return;
+    }
+
+    const auto output = this->m_effectChain->getOutputTexture ();
+
+    if (output == nullptr) {
+	return;
+    }
+
+    this->drawTexturedQuad (mvp, color, this->m_effectProgram, output->getTextureID (0), true);
+}
+
+void CText::drawTexturedQuad (
+    const glm::mat4& mvp, const glm::vec4& color, GLuint program, GLuint texture, bool blend
+) {
+    if (program == 0) {
+	return;
+    }
+
+    if (blend) {
+	glEnable (GL_BLEND);
+	glBlendFunc (GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+    } else {
+	glDisable (GL_BLEND);
+    }
+
+    glUseProgram (program);
+
+    if (program == this->m_effectProgram) {
+	glUniformMatrix4fv (this->m_effectUMVP, 1, GL_FALSE, glm::value_ptr (mvp));
+	glUniform4f (this->m_effectUColor, color.r, color.g, color.b, color.a);
+    } else {
+	glUniformMatrix4fv (this->m_uMVP, 1, GL_FALSE, glm::value_ptr (mvp));
+	glUniform4f (this->m_uColor, color.r, color.g, color.b, color.a);
+    }
 
     glActiveTexture (GL_TEXTURE0);
-    glBindTexture (GL_TEXTURE_2D, m_texture);
-    glUniform1i (m_uTexture, 0);
+    glBindTexture (GL_TEXTURE_2D, texture);
+
+    if (program == this->m_effectProgram) {
+	glUniform1i (this->m_effectUTexture, 0);
+    } else {
+	glUniform1i (this->m_uTexture, 0);
+    }
 
     glBindVertexArray (m_vao);
     glDrawArrays (GL_TRIANGLES, 0, 6);

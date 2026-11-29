@@ -745,6 +745,8 @@ struct TextData {
     /** Padding inside the bounding box (x, y). WE writes this either as a "x y" string or as a
      *  bare scalar meaning both axes; JsonExtensions::get<vec> accepts both forms. */
     glm::vec2 padding;
+    /** Effects applied to this text layer after its glyphs have been rasterized */
+    std::vector<ImageEffectUniquePtr> effects;
     // TODO: PARSE LIMITS TOO!
 };
 

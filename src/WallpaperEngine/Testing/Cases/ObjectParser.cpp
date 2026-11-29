@@ -298,3 +298,29 @@ TEST_CASE ("Sheep legacy application is not defaulted to scene") {
 	std::runtime_error
     );
 }
+
+TEST_CASE ("text objects keep their effect list") {
+    auto project = makeProject ();
+    project.assetLocator->addVirtualFile ("effects/test/effect.json", R"({"passes":[]})");
+
+    const auto object = JSON::parse (R"({
+        "id": 7,
+        "name": "effect text",
+        "text": "hello",
+        "effects": [
+            {
+                "file": "effects/test/effect.json",
+                "visible": true,
+                "passes": []
+            }
+        ]
+    })");
+
+    const auto parsed = ObjectParser::parse (object, project);
+
+    REQUIRE (parsed->is<Text> ());
+    const auto* text = parsed->as<Text> ();
+    REQUIRE (text->effects.size () == 1);
+    CHECK (text->effects.front ()->visible->value->getBool ());
+    CHECK (text->effects.front ()->effect != nullptr);
+}
