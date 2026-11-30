@@ -8,9 +8,41 @@
 #include "Camera.h"
 #include "CameraProjection.h"
 #include "WallpaperEngine/Logging/Log.h"
+#include "WallpaperEngine/Render/Wallpapers/CScene.h"
 
 using namespace WallpaperEngine;
 using namespace WallpaperEngine::Render;
+
+namespace {
+float shakeHash (const float value) {
+    float p = value * 0.1031f;
+    p -= std::floor (p);
+    p *= p + 33.33f;
+    p *= p + p;
+    return p - std::floor (p);
+}
+
+float shakeNoise (const float x) {
+    const float cell = std::floor (x);
+    const float t = x - cell;
+    const float smooth = t * t * (3.0f - 2.0f * t);
+
+    return glm::mix (shakeHash (cell), shakeHash (cell + 1.0f), smooth);
+}
+
+/**
+ * One shake axis. Roughness mixes in higher-frequency octaves; speed is
+ * applied by the caller to the phase. Returns -1..1.
+ */
+float shakeAxis (const float phase, const float seed, const float roughness) {
+    const float smooth = shakeNoise (phase + seed);
+    const float detail = shakeNoise (phase * 2.13f + seed * 1.7f + 11.0f);
+    const float fine = shakeNoise (phase * 4.31f + seed * 2.3f + 23.0f);
+    const float weight = 0.6f + 0.3f * roughness + 0.1f * roughness;
+
+    return ((smooth * 0.6f + detail * 0.3f * roughness + fine * 0.1f * roughness) / weight) * 2.0f - 1.0f;
+}
+} // namespace
 
 Camera::Camera (Wallpapers::CScene& scene, const SceneData::Camera& camera) :
     m_width (0), m_height (0), m_camera (camera), m_scene (scene), m_pathStart (std::chrono::steady_clock::now ()),
@@ -19,6 +51,7 @@ Camera::Camera (Wallpapers::CScene& scene, const SceneData::Camera& camera) :
     // get the lookat position
     // TODO: ENSURE THIS IS ONLY USED WHEN NOT DOING AN ORTOGRAPHIC CAMERA AS IT THROWS OFF POINTS
     this->m_lookat = glm::lookAt (this->getEye (), this->getCenter (), this->getUp ());
+    this->m_renderLookat = this->m_lookat;
 
     for (const auto& source : this->m_camera.paths) {
 	for (const auto& path : source.paths) {
@@ -102,7 +135,7 @@ const glm::vec3& Camera::getUp () const { return this->m_currentUp; }
 
 const glm::mat4& Camera::getProjection () const { return this->m_projection; }
 
-const glm::mat4& Camera::getLookAt () const { return this->m_lookat; }
+const glm::mat4& Camera::getLookAt () const { return this->m_renderLookat; }
 
 bool Camera::isOrthogonal () const { return this->m_isOrthogonal; }
 
@@ -185,12 +218,46 @@ void Camera::setStaticTransforms (
     }
 
     this->m_lookat = glm::lookAt (this->m_currentEye, this->m_currentCenter, this->m_currentUp);
+    this->m_renderLookat = this->m_lookat;
 
     if (this->m_isOrthogonal) {
 	this->updateOrthogonalProjection ();
     } else {
 	this->updatePerspectiveProjection (this->getFov (), this->m_currentZoom);
     }
+}
+
+void Camera::updateShake () {
+    this->m_renderLookat = this->m_lookat;
+
+    const auto& shake = this->m_camera.shake;
+
+    if (shake.enabled == nullptr || shake.amplitude == nullptr || shake.roughness == nullptr || shake.speed == nullptr
+	|| !shake.enabled->value->getBool ()) {
+	return;
+    }
+
+    const float amplitude = std::max (0.0f, shake.amplitude->value->getFloat ());
+    const float speed = std::max (0.0f, shake.speed->value->getFloat ());
+
+    if (amplitude <= 0.0f || speed <= 0.0f) {
+	return;
+    }
+
+    // 2D amplitude is authored as a percentage of the viewport height; 3D
+    // amplitude is authored in world units, matching the small values used by
+    // perspective projects.
+    const float scale = this->m_isOrthogonal ? amplitude * 0.01f * this->m_height : amplitude;
+    const float roughness = std::max (0.0f, shake.roughness->value->getFloat ());
+    const float phase = this->m_scene.getTime () * speed;
+
+    const glm::vec3 offset = {
+	shakeAxis (phase, 1.7f, roughness) * scale,
+	shakeAxis (phase, 9.3f, roughness) * scale,
+	0.0f,
+    };
+
+    this->m_renderLookat = glm::translate (glm::mat4 (1.0f), offset) * this->m_lookat;
 }
 
 void Camera::setFov (const float fov) {

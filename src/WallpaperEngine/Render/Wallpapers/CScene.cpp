@@ -774,6 +774,11 @@ void CScene::renderFrame (const glm::ivec4& viewport) {
     // advance the camera path animation before drawing anything
     this->m_camera->tick ();
 
+    // apply camera shake after paths/scripts have settled the logical camera.
+    // The shake only affects the render view; input and parallax keep using the
+    // unshaken eye/center/up.
+    this->m_camera->updateShake ();
+
     // drive authored timeline animations after scripts/camera have run, so the
     // render pass below sees the current transform values
     this->m_animationRuntime.tick (this->getTime ());

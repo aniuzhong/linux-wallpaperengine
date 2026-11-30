@@ -42,6 +42,13 @@ public:
      * rebuilds the lookat from the interpolated eye/center/up.
      */
     void tick ();
+    /**
+     * Applies this frame's camera shake to the render-only view matrix.
+     *
+     * The logical eye/center/up stay untouched so input mapping, parallax and
+     * SceneScript camera transforms never observe the shake offset.
+     */
+    void updateShake ();
 
     [[nodiscard]] bool usesCameraPath () const;
     /** Whether the loaded path belongs to the given CameraObject id. */
@@ -78,7 +85,10 @@ private:
     bool m_isOrthogonal = false;
     bool m_isYFlipped = false;
     glm::mat4 m_projection = {};
+    /** Static/path camera view, without shake. */
     glm::mat4 m_lookat = {};
+    /** Render-only view matrix with camera shake applied. */
+    glm::mat4 m_renderLookat = {};
     const SceneData::Camera& m_camera;
     Wallpapers::CScene& m_scene;
 
