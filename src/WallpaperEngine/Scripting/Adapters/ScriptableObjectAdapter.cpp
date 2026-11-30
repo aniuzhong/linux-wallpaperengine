@@ -1,6 +1,7 @@
 #include "ScriptableObjectAdapter.h"
 
 #include <cstring>
+#include <string>
 #include <utility>
 
 #include "WallpaperEngine/Data/Model/Object.h"
@@ -113,7 +114,24 @@ int scriptableobject_property_set (
 
     try {
 	auto& property = container->object.getProperty (name);
-	container->adapter.getEngine ().writeJsValue (ctx, val, property);
+
+	// SceneScript text is a string property. WE coerces assignments such as
+	// `layer.text = value / 100` through JavaScript's ToString, while the
+	// generic DynamicValue path would store a Float and CText would render
+	// an empty string.
+	if (std::strcmp (name, "text") == 0 && !JS_IsString (val)) {
+	    const char* text = JS_ToCString (ctx, val);
+
+	    if (text == nullptr) {
+		JS_FreeValue (ctx, JS_GetException (ctx));
+		return 0;
+	    }
+
+	    property.update (std::string (text), DynamicValue::UpdateSource::Script);
+	    JS_FreeCString (ctx, text);
+	} else {
+	    container->adapter.getEngine ().writeJsValue (ctx, val, property);
+	}
     } catch (const std::exception&) { }
 
     return 0;

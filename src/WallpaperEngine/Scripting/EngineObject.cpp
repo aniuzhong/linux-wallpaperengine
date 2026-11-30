@@ -9,9 +9,28 @@
 #include "WallpaperEngine/Render/Wallpapers/CScene.h"
 
 #include <algorithm>
-#include <ranges>
+#include <vector>
 
 using namespace WallpaperEngine::Scripting;
+
+namespace {
+void logTimerException (JSContext* ctx, const char* callback) {
+    JSValue exception = JS_GetException (ctx);
+    const char* message = JS_ToCString (ctx, exception);
+
+    if (message == nullptr) {
+	// stringification can throw (for example a user-defined toString), so drop
+	// that secondary exception before reporting the original one.
+	JS_FreeValue (ctx, JS_GetException (ctx));
+	sLog.error ("ScriptEngine [", callback, "]: exception could not be converted to a string");
+    } else {
+	sLog.error ("ScriptEngine [", callback, "]: ", message);
+	JS_FreeCString (ctx, message);
+    }
+
+    JS_FreeValue (ctx, exception);
+}
+} // namespace
 
 extern float g_Time;
 extern float g_TimeLast;
@@ -215,108 +234,118 @@ JSValue engine_register_audio_buffers (JSContext* ctx, JSValueConst this_val, in
     return engine->getAudioBuffer (resolution);
 }
 
-JSValue engine_stop_interval (
-    JSContext* ctx, JSValueConst this_val, int argc, JSValueConst* argv, int magic, JSValueConst* func_data
-) {
-    if (argc != 1) {
-	return JS_EXCEPTION;
-    }
-
+JSValue engine_stop_interval (JSContext* ctx, JSValueConst, int, JSValueConst*, int magic, JSValueConst* func_data) {
     const auto it = engineInstances.find (magic);
 
     if (it == engineInstances.end ()) {
-	return JS_EXCEPTION;
+	return JS_UNDEFINED;
     }
 
     int id = 0;
 
-    JS_ToInt32 (ctx, &id, argv[0]);
+    if (JS_ToInt32 (ctx, &id, func_data[0]) < 0) {
+	return JS_EXCEPTION;
+    }
 
-    it->second.clearInterval (id);
+    it->second.clearInterval (static_cast<uint32_t> (id));
 
     return JS_UNDEFINED;
 }
 
-JSValue engine_stop_timeout (
-    JSContext* ctx, JSValueConst this_val, int argc, JSValueConst* argv, int magic, JSValueConst* func_data
-) {
-    if (argc != 1) {
-	return JS_EXCEPTION;
-    }
-
+JSValue engine_stop_timeout (JSContext* ctx, JSValueConst, int, JSValueConst*, int magic, JSValueConst* func_data) {
     const auto it = engineInstances.find (magic);
 
     if (it == engineInstances.end ()) {
-	return JS_EXCEPTION;
+	return JS_UNDEFINED;
     }
 
     int id = 0;
 
-    JS_ToInt32 (ctx, &id, argv[0]);
+    if (JS_ToInt32 (ctx, &id, func_data[0]) < 0) {
+	return JS_EXCEPTION;
+    }
 
-    it->second.clearTimeout (id);
+    it->second.clearTimeout (static_cast<uint32_t> (id));
 
     return JS_UNDEFINED;
 }
 
-JSValue engine_set_interval (JSContext* ctx, JSValueConst this_val, int argc, JSValueConst* argv, int magic) {
+JSValue engine_set_interval (JSContext* ctx, JSValueConst, int argc, JSValueConst* argv, int magic) {
     if (argc < 1) {
-	return JS_EXCEPTION;
+	return JS_ThrowTypeError (ctx, "setInterval expects a callback");
     }
 
     int delay = 0;
 
-    if (argc > 1) {
-	JS_ToInt32 (ctx, &delay, argv[1]);
+    if (argc > 1 && JS_ToInt32 (ctx, &delay, argv[1]) < 0) {
+	return JS_EXCEPTION;
     }
+
+    delay = std::max (delay, 0);
 
     JSValue function = argv[0];
 
     if (!JS_IsFunction (ctx, function)) {
-	return JS_EXCEPTION;
+	return JS_ThrowTypeError (ctx, "setInterval callback must be a function");
     }
 
     const auto it = engineInstances.find (magic);
 
     if (it == engineInstances.end ()) {
-	return JS_EXCEPTION;
+	return JS_ThrowInternalError (ctx, "setInterval: engine is not registered");
     }
 
-    int id = it->second.reserveNextIntervalId (function, delay);
+    const int id = static_cast<int> (it->second.reserveNextIntervalId (function, delay));
 
-    JSValue args[] = { JS_NewInt32 (ctx, id) };
+    JSValue idValue = JS_NewInt32 (ctx, id);
+    JSValue result = JS_NewCFunctionData (ctx, engine_stop_interval, 0, magic, 1, &idValue);
 
-    return JS_NewCFunctionData (ctx, engine_stop_interval, 2, magic, 1, args);
+    JS_FreeValue (ctx, idValue);
+
+    if (JS_IsException (result)) {
+	it->second.clearInterval (static_cast<uint32_t> (id));
+    }
+
+    return result;
 }
 
-JSValue engine_set_timeout (JSContext* ctx, JSValueConst this_val, int argc, JSValueConst* argv, int magic) {
+JSValue engine_set_timeout (JSContext* ctx, JSValueConst, int argc, JSValueConst* argv, int magic) {
     if (argc < 1) {
-	return JS_EXCEPTION;
+	return JS_ThrowTypeError (ctx, "setTimeout expects a callback");
     }
 
     int delay = 0;
 
-    if (argc > 1) {
-	JS_ToInt32 (ctx, &delay, argv[1]);
+    if (argc > 1 && JS_ToInt32 (ctx, &delay, argv[1]) < 0) {
+	return JS_EXCEPTION;
     }
+
+    delay = std::max (delay, 0);
 
     JSValue function = argv[0];
 
     if (!JS_IsFunction (ctx, function)) {
-	return JS_EXCEPTION;
+	return JS_ThrowTypeError (ctx, "setTimeout callback must be a function");
     }
 
     const auto it = engineInstances.find (magic);
 
     if (it == engineInstances.end ()) {
-	return JS_EXCEPTION;
+	return JS_ThrowInternalError (ctx, "setTimeout: engine is not registered");
     }
 
-    int id = it->second.reserveNextTimeoutId (function, delay);
+    const int id = static_cast<int> (it->second.reserveNextTimeoutId (function, delay));
 
-    JSValue args[] = { JS_NewInt32 (ctx, id) };
+    JSValue idValue = JS_NewInt32 (ctx, id);
+    JSValue result = JS_NewCFunctionData (ctx, engine_stop_timeout, 0, magic, 1, &idValue);
 
-    return JS_NewCFunctionData (ctx, engine_stop_timeout, 2, magic, 1, args);
+    JS_FreeValue (ctx, idValue);
+
+    if (JS_IsException (result)) {
+	it->second.clearTimeout (static_cast<uint32_t> (id));
+    }
+
+    return result;
 }
 
 EngineObject::EngineObject (ScriptEngine& engine, Render::Wallpapers::CScene& scene) :
@@ -375,14 +404,16 @@ EngineObject::EngineObject (ScriptEngine& engine, Render::Wallpapers::CScene& sc
     JS_DefinePropertyValueStr (
 	this->m_engine.getContext (), this->m_instance, "setInterval",
 	JS_NewCFunctionMagic (
-	    this->m_engine.getContext (), engine_set_interval, "setInterval", 2, JS_CFUNC_generic, this->m_instanceId
+	    this->m_engine.getContext (), engine_set_interval, "setInterval", 2, JS_CFUNC_generic_magic,
+	    this->m_instanceId
 	),
 	JS_PROP_ENUMERABLE
     );
     JS_DefinePropertyValueStr (
 	this->m_engine.getContext (), this->m_instance, "setTimeout",
 	JS_NewCFunctionMagic (
-	    this->m_engine.getContext (), engine_set_timeout, "setTimeout", 2, JS_CFUNC_generic, this->m_instanceId
+	    this->m_engine.getContext (), engine_set_timeout, "setTimeout", 2, JS_CFUNC_generic_magic,
+	    this->m_instanceId
 	),
 	JS_PROP_ENUMERABLE
     );
@@ -400,6 +431,11 @@ EngineObject::EngineObject (ScriptEngine& engine, Render::Wallpapers::CScene& sc
 	JS_NewCFunction (this->m_engine.getContext (), engine_register_audio_buffers, "registerAudioBuffers", 1),
 	JS_PROP_ENUMERABLE
     );
+
+    // setInterval/setTimeout resolve the owning engine through this registry so
+    // the stop callbacks they return can clear timers later.
+    engineInstances.emplace (this->m_instanceId, *this);
+
     // TODO: ADD THE REST OF THE DEFINITION!
 }
 
@@ -510,9 +546,11 @@ EngineObject::~EngineObject () {
 uint32_t EngineObject::reserveNextTimeoutId (JSValue function, uint64_t duration) {
     const auto id = ++this->m_nextTimeoutId;
 
-    this->m_timeouts[id] = Timeout { .callback = function,
-				     .duration = std::chrono::milliseconds (duration),
-				     .next = std::chrono::steady_clock::now () + std::chrono::milliseconds (duration) };
+    this->m_timeouts[id] = Timeout {
+	.callback = JS_DupValue (this->getEngine ().getContext (), function),
+	.duration = std::chrono::milliseconds (duration),
+	.next = std::chrono::steady_clock::now () + std::chrono::milliseconds (duration),
+    };
 
     return id;
 }
@@ -520,10 +558,11 @@ uint32_t EngineObject::reserveNextTimeoutId (JSValue function, uint64_t duration
 uint32_t EngineObject::reserveNextIntervalId (JSValue function, uint64_t duration) {
     const auto id = ++this->m_nextIntervalId;
 
-    this->m_intervals[id]
-	= Timeout { .callback = function,
-		    .duration = std::chrono::milliseconds (duration),
-		    .next = std::chrono::steady_clock::now () + std::chrono::milliseconds (duration) };
+    this->m_intervals[id] = Timeout {
+	.callback = JS_DupValue (this->getEngine ().getContext (), function),
+	.duration = std::chrono::milliseconds (duration),
+	.next = std::chrono::steady_clock::now () + std::chrono::milliseconds (duration),
+    };
 
     return id;
 }
@@ -555,35 +594,67 @@ void EngineObject::clearTimeout (uint32_t id) {
 void EngineObject::tick () {
     this->updateAudioBuffers ();
 
+    JSContext* ctx = this->m_engine.getContext ();
     const auto now = std::chrono::steady_clock::now ();
 
-    // check any interval and run them if needed
-    for (auto& timeout : this->m_intervals | std::views::values) {
-	if (timeout.next > now) {
+    // Collect due ids first: callbacks are allowed to clear or re-register
+    // timers, which would invalidate iterators over the maps.
+    std::vector<uint32_t> dueIntervals;
+
+    for (const auto& [id, timeout] : this->m_intervals) {
+	if (timeout.next <= now) {
+	    dueIntervals.push_back (id);
+	}
+    }
+
+    for (const uint32_t id : dueIntervals) {
+	const auto it = this->m_intervals.find (id);
+
+	if (it == this->m_intervals.end ()) {
 	    continue;
 	}
 
-	timeout.next = now + timeout.duration;
+	it->second.next = now + it->second.duration;
 
-	JS_Call (this->m_engine.getContext (), timeout.callback, JS_NULL, 0, nullptr);
+	// Keep the callback alive if it clears its own interval while running.
+	JSValue callback = JS_DupValue (ctx, it->second.callback);
+	JSValue result = JS_Call (ctx, callback, JS_NULL, 0, nullptr);
+
+	if (JS_IsException (result)) {
+	    logTimerException (ctx, "setInterval");
+	}
+
+	JS_FreeValue (ctx, result);
+	JS_FreeValue (ctx, callback);
     }
 
-    std::vector<uint32_t> removeTimeouts;
+    std::vector<uint32_t> dueTimeouts;
 
-    // check any timeout and run them if needed
-    for (auto& [id, timeout] : this->m_timeouts) {
-	if (timeout.next > now) {
+    for (const auto& [id, timeout] : this->m_timeouts) {
+	if (timeout.next <= now) {
+	    dueTimeouts.push_back (id);
+	}
+    }
+
+    for (const uint32_t id : dueTimeouts) {
+	const auto it = this->m_timeouts.find (id);
+
+	if (it == this->m_timeouts.end ()) {
 	    continue;
 	}
 
-	JS_Call (this->m_engine.getContext (), timeout.callback, JS_NULL, 0, nullptr);
+	// A timeout is one-shot. Take ownership before invoking it so a callback
+	// that clears its own handle cannot free the value while it is running.
+	JSValue callback = it->second.callback;
+	this->m_timeouts.erase (it);
 
-	JS_FreeValue (this->m_engine.getContext (), timeout.callback);
+	JSValue result = JS_Call (ctx, callback, JS_NULL, 0, nullptr);
 
-	removeTimeouts.push_back (id);
-    }
+	if (JS_IsException (result)) {
+	    logTimerException (ctx, "setTimeout");
+	}
 
-    for (auto id : removeTimeouts) {
-	this->m_timeouts.erase (id);
+	JS_FreeValue (ctx, result);
+	JS_FreeValue (ctx, callback);
     }
 }
