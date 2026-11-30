@@ -860,9 +860,19 @@ bool CText::prepareFrame () {
 glm::vec4 CText::resolveDrawColor () const {
     const glm::vec4 color = m_text.color->value->getVec4 ();
     const float alpha = m_text.alpha->value->getFloat ();
+    // SceneScript color updates are Vec3 values: their fourth component is not
+    // authored opacity. Using it here made every scripted text layer fully
+    // transparent. Only a real Vec4 color carries its own alpha; Vec3 colors
+    // rely on the text layer's separate alpha setting.
+    const float colorAlpha = m_text.color->value->getType () == DynamicValue::Vec4 ? color.a : 1.0f;
     const glm::vec3 propagatedTint = collectCompositeTint (this->getScene (), this->getObject ());
 
-    return { color.r * propagatedTint.r, color.g * propagatedTint.g, color.b * propagatedTint.b, color.a * alpha };
+    return {
+	color.r * propagatedTint.r,
+	color.g * propagatedTint.g,
+	color.b * propagatedTint.b,
+	colorAlpha * alpha,
+    };
 }
 
 glm::vec3 CText::anchorOffset (const glm::vec3& scale, bool topIsPositive) const {
