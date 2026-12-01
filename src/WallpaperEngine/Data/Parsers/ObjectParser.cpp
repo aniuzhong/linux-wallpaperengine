@@ -84,6 +84,7 @@ ObjectUniquePtr ObjectParser::parse (const JSON& it, const Project& project, int
 	.groupScale = it.user ("scale", project.properties, glm::vec3 (1.0f)),
 	.groupAngles = it.user ("angles", project.properties, glm::vec3 (0.0f)),
 	.groupVisible = it.user ("visible", project.properties, true),
+	.solid = it.user ("solid", project.properties, true),
     };
 
     if (imageIt != it.end () && imageIt->is_string ()) {
@@ -103,7 +104,7 @@ ObjectUniquePtr ObjectParser::parse (const JSON& it, const Project& project, int
     } else if (shapeIt != it.end ()) {
 	sLog.error ("VolumeLight objects are not supported yet");
     } else {
-	if (!it.optional ("solid", false)) {
+	if (!basedata.solid->value->getBool ()) {
 	    // dump the object for now, might want to change later
 	    // TODO: RE-EVALUATE IF THIS MAKES SENSE, THERE'S OBJECTS THAT CONTAIN OTHER OBJECTS AND THUS AREN'T REALLY
 	    // ANYTHING SPECIAL
@@ -267,6 +268,7 @@ TextUniquePtr ObjectParser::parseText (const JSON& it, const Project& project, O
 	    .font = it.optional ("font", std::string ()),
 	    .pointSize = it.user ("pointsize", project.properties, 32.0f),
 	    .size = it.optional ("size", glm::vec2 (0.0f)),
+	    .parallaxDepth = it.user ("parallaxDepth", project.properties, glm::vec2 (0.0f)),
 	    .scale = it.user ("scale", project.properties, glm::vec3 (1.0f)),
 	    .color = it.color ("color", project.properties, Builders::ColorBuilder::White),
 	    .alpha = it.user ("alpha", project.properties, 1.0f),

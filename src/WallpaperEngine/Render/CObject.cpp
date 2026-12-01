@@ -24,13 +24,16 @@ CObject::CObject (Wallpapers::CScene& scene, const Object& object) :
 void CObject::setup () { }
 void CObject::render () { }
 
-bool CObject::isVisibleInTree () const {
+bool CObject::isVisibleInTree (const bool ignoreSelf) const {
     const CObject* current = this;
+    bool first = true;
 
     for (int depth = 0; current != nullptr && depth < kMaxParentDepth; ++depth) {
-	if (!current->isVisible ()) {
+	if (!(first && ignoreSelf) && !current->isVisible ()) {
 	    return false;
 	}
+
+	first = false;
 
 	if (!current->m_object.parent.has_value ()) {
 	    return true;

@@ -57,6 +57,9 @@ void StringPrinter::printObject (const Object& object) {
 	this->m_out << dependency << ", ";
     }
 
+    this->lineEnd ();
+    this->m_out << "Solid cursor target: " << object.solid->value->getBool ();
+
     if (object.is<Image> ()) {
 	this->lineEnd ();
 	this->printImage (*object.as<Image> ());

@@ -45,6 +45,8 @@ struct SceneData {
 	UserSettingUniquePtr skylight;
 	UserSettingUniquePtr clear;
     } colors;
+    /** Whether the backbuffer is cleared at the beginning of a frame */
+    UserSettingUniquePtr clearEnabled;
     /**
      * Camera configuration
      */

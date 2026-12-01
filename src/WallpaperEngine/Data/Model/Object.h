@@ -33,6 +33,12 @@ struct ObjectData {
     UserSettingUniquePtr groupScale;
     UserSettingUniquePtr groupAngles;
     UserSettingUniquePtr groupVisible;
+    /**
+     * Whether the layer is a solid cursor target (scene.json "solid").
+     * Wallpaper Engine enables the flag by default; scenes only write
+     * "solid": false on layers that should let cursor events pass through.
+     */
+    UserSettingUniquePtr solid;
 };
 
 /**
@@ -728,6 +734,8 @@ struct TextData {
     UserSettingUniquePtr pointSize;
     /** Bounding box size */
     glm::vec2 size;
+    /** Parallax depth used for parallax scrolling */
+    UserSettingUniquePtr parallaxDepth;
     /** Scale (x, y, z) */
     UserSettingUniquePtr scale;
     /** Text color as linear-space RGB */

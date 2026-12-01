@@ -221,11 +221,6 @@ CScene::CScene (
 	);
     }
 
-    // set clear color
-    const glm::vec3 clearColor = scene->colors.clear->value->getVec3 ();
-
-    this->m_clearColor = clearColor;
-
     // Collect the lights before creating the render objects: model/image pass
     // shaders are compiled during creation and need to know how many
     // LIGHTS_POINT/LIGHTS_DIRECTIONAL slots to declare. Every light is kept so
@@ -356,6 +351,7 @@ CScene::CScene (
 
 	// createObject() can return null when the object fails to setup (e.g. shader errors),
 	if (this->m_bloomObject != nullptr) {
+	    this->bindLDRBloomConstants ();
 	    this->m_objectsByRenderOrder.push_back (this->m_bloomObject);
 	} else {
 	    sLog.error ("Bloom object failed to setup, bloom disabled for this wallpaper");
@@ -388,6 +384,35 @@ CScene::CScene (
     }
 
     this->m_scriptEngine->initialize ();
+}
+
+void CScene::bindLDRBloomConstants () {
+    if (this->m_bloomObjectData == nullptr || !this->m_bloomObjectData->is<Image> ()) {
+	return;
+    }
+
+    const auto* image = this->m_bloomObjectData->as<Image> ();
+    const auto& bloom = this->getScene ().camera.bloom;
+
+    const auto bind = [&] (const char* name, DynamicValue* source) {
+	if (source == nullptr) {
+	    return;
+	}
+
+	for (const auto& effect : image->effects) {
+	    for (const auto& pass : effect->passOverrides) {
+		const auto constant = pass->constants.find (name);
+
+		if (constant != pass->constants.end () && constant->second != nullptr
+		    && constant->second->value != nullptr) {
+		    constant->second->value->connect (source);
+		}
+	    }
+	}
+    };
+
+    bind ("bloomstrength", bloom.strength != nullptr ? bloom.strength->value.get () : nullptr);
+    bind ("bloomthreshold", bloom.threshold != nullptr ? bloom.threshold->value.get () : nullptr);
 }
 
 CScene::~CScene () {
@@ -828,11 +853,25 @@ void CScene::renderFrame (const glm::ivec4& viewport) {
     // Each wallpaper owns its clear color.  glClearColor is global GL state, so
     // it must be set for this scene every frame: with multiple independent
     // screens the last scene constructed would otherwise define the background
-    // of every other scene.
-    glClearColor (this->m_clearColor.r, this->m_clearColor.g, this->m_clearColor.b, 1.0f);
-    glClear (GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
+    // of every other scene. Read it live so scripted/user-property changes to
+    // thisScene.clearcolor take effect immediately.
+    const glm::vec3 clearColor = this->getScene ().colors.clear->value->getVec3 ();
+    glClearColor (clearColor.r, clearColor.g, clearColor.b, 1.0f);
+    // clearenabled controls the colour backbuffer only; the depth buffer must
+    // still be reset or previous-frame geometry rejects this frame's draws.
+    GLbitfield clearMask = GL_DEPTH_BUFFER_BIT;
+    if (this->getScene ().clearEnabled->value->getBool ()) {
+	clearMask |= GL_COLOR_BUFFER_BIT;
+    }
+    glClear (clearMask);
 
     for (const auto& cur : this->m_objectsByRenderOrder) {
+	// The synthetic bloom object post-processes the already-rendered scene
+	// target in place; skip it while SceneScript has bloom turned off.
+	if (cur == this->m_bloomObject && !this->getScene ().camera.bloom.enabled->value->getBool ()) {
+	    continue;
+	}
+
 	if (!cur->isVisibleInTree ()) {
 	    continue;
 	}
@@ -914,7 +953,8 @@ void CScene::renderReflection () {
     );
 
     glDepthMask (GL_TRUE);
-    glClearColor (this->m_clearColor.r, this->m_clearColor.g, this->m_clearColor.b, 1.0f);
+    const glm::vec3 reflectionClearColor = this->getScene ().colors.clear->value->getVec3 ();
+    glClearColor (reflectionClearColor.r, reflectionClearColor.g, reflectionClearColor.b, 1.0f);
     glClear (GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
 
     // the world mirror reverses triangle orientation, hand the winding back
@@ -988,15 +1028,20 @@ void CScene::dispatchCursorEvents () {
     Scripting::ScriptableObject* target = nullptr;
     glm::vec2 targetLocal = {};
 
+    // Wallpaper Engine only dispatches cursor events to solid layers. The
+    // layer's own "visible" flag does not disable the hitbox: many scenes keep
+    // the interaction state in the hotspot's `visible` flag (for example the
+    // Radio/Music Click Area in 2348914357 starts hidden and its click handler
+    // toggles it). A hidden parent must still hide the whole subtree.
     for (auto it = this->m_objectsByRenderOrder.rbegin (); it != this->m_objectsByRenderOrder.rend (); ++it) {
 	auto* scriptable = dynamic_cast<Scripting::ScriptableObject*> (*it);
 
-	if (!(*it)->isVisibleInTree ()) {
+	// non-scripted layers cannot receive cursor events, so avoid hit-testing them
+	if (scriptable == nullptr || !this->m_scriptEngine->hasCursorHandler (*scriptable)) {
 	    continue;
 	}
 
-	// non-scripted layers cannot receive cursor events, so avoid hit-testing them
-	if (scriptable == nullptr || !this->m_scriptEngine->hasCursorHandler (*scriptable)) {
+	if (!(*it)->getObject ().solid->value->getBool () || !(*it)->isVisibleInTree (true)) {
 	    continue;
 	}
 

@@ -240,6 +240,8 @@ CText::CText (Wallpapers::CScene& scene, const Text& text) :
     this->registerProperty ("origin", *text.origin->value);
     this->registerProperty ("scale", *text.scale->value);
     this->registerProperty ("visible", *text.visible->value);
+    this->registerProperty ("solid", *text.solid->value);
+    this->registerProperty ("parallaxDepth", *text.parallaxDepth->value);
     this->registerProperty ("pointSize", *text.pointSize->value);
     this->registerProperty ("text", *text.text->value);
 
@@ -249,6 +251,7 @@ CText::CText (Wallpapers::CScene& scene, const Text& text) :
 	    text.scale.get (),
 	    text.color.get (),
 	    text.alpha.get (),
+	    text.parallaxDepth.get (),
 	    text.pointSize.get (),
 	}
     );
@@ -954,7 +957,34 @@ void CText::render () {
 	model = glm::scale (model, glm::vec3 (1.0f, -1.0f, 1.0f));
     }
 
-    const glm::mat4 mvp = camera.getProjection () * camera.getLookAt () * model;
+    const glm::mat4 viewProjection = camera.getProjection () * camera.getLookAt ();
+    glm::mat4 mvp = viewProjection * model;
+
+    // Text is a 2D layer first, even when it has effects. Apply the authored
+    // parallax depth exactly like CImage so labels stay attached to their
+    // screens/cockpit when the cursor moves. 3D scenes move the camera instead
+    // of individual layers, matching CParticle.
+    const auto& sceneData = this->getScene ().getScene ();
+    if (isOrthogonal && sceneData.camera.parallax.enabled
+	&& !this->getScene ().getContext ().getApp ().getContext ().settings.mouse.disableparallax) {
+	const glm::vec2 depth = m_text.parallaxDepth->value->getVec2 ();
+	const glm::vec2* displacement = this->getScene ().getParallaxDisplacement ();
+	const glm::vec2 offset = {
+	    -depth.x * displacement->x * camera.getWidth (),
+	    -depth.y * displacement->y * camera.getHeight (),
+	};
+	// The layout box is the actual rendered extent; m_text.size is only the
+	// authored minimum and may be zero for auto-sized labels.
+	const glm::vec2 scaledSize = m_boxSize * glm::vec2 (scale);
+	const glm::vec2 clamped = this->getScene ().clampParallaxOffset (offset, scaledSize);
+
+	// The offset is a world-space displacement. Multiply it into the view
+	// projection instead of post-multiplying the model matrix, otherwise the
+	// text's own scale/rotation would scale the parallax (0.5 scale moved the
+	// label half as far as its click area in 2348914357).
+	const glm::mat4 parallax = glm::translate (glm::mat4 (1.0f), glm::vec3 (clamped.x, clamped.y, 0.0f));
+	mvp = viewProjection * parallax * model;
+    }
 
     if (this->m_effectChain != nullptr && this->m_effectChain->hasPasses ()) {
 	this->renderWithEffects (mvp);

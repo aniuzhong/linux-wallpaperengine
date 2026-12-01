@@ -685,8 +685,32 @@ void CPass::setupShaders () {
 	passTextures.insert_or_assign (index, texture);
     }
 
+    // The effect chain draws a clip-space fullscreen quad. The stock skew
+    // effect also has a "Vertex" mode that assumes the layer-space (pixel)
+    // quad used by Wallpaper Engine, so on this geometry its offsets are in
+    // the wrong space and can push the whole layer out of its FBO. Evaluate
+    // skew in UV mode instead; this preserves the small skew used by most
+    // scenes and keeps large values visible. It is a compatibility fallback
+    // until pixel-space effect geometry is implemented. Only passes that
+    // explicitly request MODE=1 with the stock skew shader are affected.
+    ComboMap combos = this->m_combos;
+    ComboMap overrideCombos = this->m_override.combos;
+
+    if (shaderName == "effects/skew") {
+	auto disableVertexMode = [] (ComboMap& values) {
+	    const auto mode = values.find ("MODE");
+
+	    if (mode != values.end () && mode->second == 1) {
+		mode->second = 0;
+	    }
+	};
+
+	disableVertexMode (combos);
+	disableVertexMode (overrideCombos);
+    }
+
     this->m_shader = new Render::Shaders::Shader (
-	this->m_renderable.getAssetLocator (), shaderName, this->m_combos, this->m_override.combos, passTextures,
+	this->m_renderable.getAssetLocator (), shaderName, combos, overrideCombos, passTextures,
 	this->m_override.textures, this->m_override.constants
     );
 
@@ -921,9 +945,11 @@ void CPass::setupUniforms () {
     const auto& sceneData = this->m_renderable.getScene ().getScene ();
     const auto& recorder = this->m_renderable.getScene ().getAudioContext ().getRecorder ();
 
-    // lighting variables
-    this->addUniform ("g_LightAmbientColor", sceneData.colors.ambient->value->getVec3 ());
-    this->addUniform ("g_LightSkylightColor", sceneData.colors.skylight->value->getVec3 ());
+    // lighting variables. Bind the DynamicValue storage instead of copying the
+    // current colour so scripted thisScene.ambientcolor/skylightcolor writes
+    // reach already-compiled passes on the next draw.
+    this->addUniform ("g_LightAmbientColor", &sceneData.colors.ambient->value->getVec3 ());
+    this->addUniform ("g_LightSkylightColor", &sceneData.colors.skylight->value->getVec3 ());
     // camera position: skybox shaders translate the mesh by it and lighting
     // computes the view direction from it
     this->addUniform ("g_EyePosition", &scene.getCamera ().getEye ());

@@ -260,6 +260,14 @@ void Camera::updateShake () {
     this->m_renderLookat = glm::translate (glm::mat4 (1.0f), offset) * this->m_lookat;
 }
 
+void Camera::refreshProjection () {
+    if (this->m_isOrthogonal) {
+	this->updateOrthogonalProjection ();
+    } else {
+	this->updatePerspectiveProjection (this->getFov (), this->m_currentZoom);
+    }
+}
+
 void Camera::setFov (const float fov) {
     if (this->m_camera.projection.fov == nullptr || this->m_camera.projection.fov->value == nullptr
 	|| !std::isfinite (fov)) {

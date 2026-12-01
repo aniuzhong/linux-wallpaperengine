@@ -324,3 +324,49 @@ TEST_CASE ("text objects keep their effect list") {
     CHECK (text->effects.front ()->visible->value->getBool ());
     CHECK (text->effects.front ()->effect != nullptr);
 }
+
+TEST_CASE ("solid defaults to true and can be disabled explicitly") {
+    auto project = makeProject ();
+
+    const auto implicitSolid = ObjectParser::parse (
+	JSON::parse (R"({
+        "id": 1,
+        "name": "implicit solid container"
+    })"),
+	project
+    );
+
+    REQUIRE (implicitSolid->solid != nullptr);
+    CHECK (implicitSolid->solid->value->getBool ());
+
+    const auto explicitPassThrough = ObjectParser::parse (
+	JSON::parse (R"({
+        "id": 2,
+        "name": "click-through container",
+        "solid": false
+    })"),
+	project
+    );
+
+    REQUIRE (explicitPassThrough->solid != nullptr);
+    CHECK_FALSE (explicitPassThrough->solid->value->getBool ());
+}
+
+TEST_CASE ("text layers parse parallax depth") {
+    auto project = makeProject ();
+
+    const auto parsed = ObjectParser::parse (
+	JSON::parse (R"({
+        "id": 3,
+        "name": "parallax label",
+        "text": "label",
+        "parallaxDepth": "0.25 0.5"
+    })"),
+	project
+    );
+
+    REQUIRE (parsed->is<Text> ());
+    const glm::vec2 depth = parsed->as<Text> ()->parallaxDepth->value->getVec2 ();
+    CHECK (depth.x == Catch::Approx (0.25f));
+    CHECK (depth.y == Catch::Approx (0.5f));
+}

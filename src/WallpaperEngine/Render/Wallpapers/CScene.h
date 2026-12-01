@@ -159,6 +159,13 @@ private:
      * @return false when the chain cannot be built and the caller should use LDR bloom
      */
     bool setupHDRBloom (const Scene& scene, uint32_t sceneWidth, uint32_t sceneHeight);
+    /**
+     * The LDR bloom object is built from a synthetic scene.json whose effect
+     * constants are plain literals. Connect those constants to the scene's
+     * scriptable bloom values so thisScene.bloomstrength/bloomthreshold keep
+     * affecting the already-created bloom chain.
+     */
+    void bindLDRBloomConstants ();
     /** Collects the reflected models and the mirror plane once the scene is set up */
     void setupReflection ();
     /**
@@ -195,8 +202,6 @@ private:
     ShaderLightState m_shaderLightState = {};
     /** Every light layer in scene order; visibility and slot caps apply per frame */
     std::vector<const LightObject*> m_lightObjects = {};
-    /** Scene clear color, also used to clear the reflection target */
-    glm::vec3 m_clearColor = glm::vec3 (0.0f);
     std::map<int, CObject*> m_objects = {};
     std::vector<CObject*> m_objectsByRenderOrder = {};
     /** Models rendered into the reflection target, and the plane they mirror over */

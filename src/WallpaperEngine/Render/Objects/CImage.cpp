@@ -85,6 +85,7 @@ CImage::CImage (Wallpapers::CScene& scene, const Image& image) :
     this->registerProperty ("scale", *image.scale->value);
     this->registerProperty ("angles", *image.angles->value);
     this->registerProperty ("visible", *image.visible->value);
+    this->registerProperty ("solid", *image.solid->value);
     this->registerProperty ("alpha", *image.alpha->value);
     this->registerProperty ("color", *image.color->value);
     this->registerProperty ("parallaxDepth", *image.parallaxDepth->value);
@@ -1408,7 +1409,17 @@ const Image& CImage::getImage () const { return this->m_image; }
 bool CImage::isVisible () const { return this->m_image.visible->value->getBool (); }
 
 bool CImage::hitTest (const glm::vec2& normalizedMouse, glm::vec2* localPosition) const {
-    if (!this->m_initialized || !this->m_image.visible->value->getBool () || this->getAlpha () <= 0.0f) {
+    if (!this->m_initialized) {
+	return false;
+    }
+
+    // Solid layers are Wallpaper Engine's cursor hotspots. They are commonly
+    // authored with alpha 0 (invisible click area) and sometimes with
+    // visible=false as the interaction's state bit, so neither value may
+    // disable hit-testing for them. Non-solid layers keep the old behaviour.
+    const bool solid = this->getObject ().solid->value->getBool ();
+
+    if (!solid && (!this->m_image.visible->value->getBool () || this->getAlpha () <= 0.0f)) {
 	return false;
     }
 

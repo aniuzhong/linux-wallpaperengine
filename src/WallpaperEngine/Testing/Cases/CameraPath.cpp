@@ -144,6 +144,7 @@ TEST_CASE ("2886819832 camera object drives the scene camera pose and fov") {
         "general": {
             "ambientcolor": "0 0 0",
             "clearcolor": "0 0 0",
+            "clearenabled": false,
             "orthogonalprojection": null,
             "skylightcolor": "0 0 0"
         },
@@ -206,5 +207,6 @@ TEST_CASE ("2886819832 camera object drives the scene camera pose and fov") {
     CHECK (scene.camera.configuration.center.z == Catch::Approx (1.0f));
     CHECK (scene.camera.configuration.up.y == Catch::Approx (1.0f));
     CHECK (scene.camera.projection.fov->value->getFloat () == Catch::Approx (50.0f));
+    CHECK_FALSE (scene.clearEnabled->value->getBool ());
     CHECK (scene.camera.paths.empty ());
 }

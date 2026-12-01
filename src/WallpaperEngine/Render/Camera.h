@@ -38,6 +38,12 @@ public:
      */
     void setFov (float fov);
     /**
+     * Rebuilds the projection matrix from the current near/far/fov values.
+     * SceneScript can change nearz/farz at runtime; without this the cached
+     * projection would keep using the values from setup until the next resize.
+     */
+    void refreshProjection ();
+    /**
      * Advances the camera path animation (if the scene has camera paths) and
      * rebuilds the lookat from the interpolated eye/center/up.
      */
