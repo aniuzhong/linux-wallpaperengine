@@ -82,9 +82,9 @@ int CObject::getId () const { return this->m_object.id; }
 
 const Object& CObject::getObject () const { return this->m_object; }
 
-CObject::LocalTransform CObject::localTransform (const Object& object) {
+CObject::LocalTransform CObject::localTransform (const Object& object) const {
     LocalTransform transform = {
-	.origin = object.origin->value->getVec3 (),
+	.origin = this->getScene ().mapOriginToWorld (object, object.origin->value->getVec3 ()),
 	.scale = object.groupScale->value->getVec3 (),
 	.angles = object.groupAngles->value->getVec3 (),
     };

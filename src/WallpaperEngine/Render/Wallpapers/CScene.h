@@ -3,6 +3,7 @@
 #include <array>
 #include <optional>
 
+#include "WallpaperEngine/Data/Utils/SceneSpace.h"
 #include "WallpaperEngine/Render/AnimationRuntime.h"
 #include "WallpaperEngine/Render/Camera.h"
 
@@ -40,6 +41,16 @@ public:
     /** World-space dimensions of the scene (the camera projection size) */
     [[nodiscard]] int getWidth () const override;
     [[nodiscard]] int getHeight () const override;
+
+    /**
+     * Maps a top-level object's authored origin into the rendered world.
+     *
+     * Most scenes are identity. Scenes with a detected screen mask expand
+     * origins about the projection centre (see Data/Utils/SceneWorldScale.h).
+     * Child origins are relative to their parent and stay untouched, matching
+     * how the transform is derived from top-level layer bounds.
+     */
+    [[nodiscard]] glm::vec3 mapOriginToWorld (const Object& object, const glm::vec3& origin) const;
 
     /** User properties and the values currently configured for them. */
     [[nodiscard]] const Properties& getUserProperties () const;
@@ -109,13 +120,15 @@ public:
     [[nodiscard]] glm::vec3 getMousePositionWorld () const;
 
     /**
-     * Maps the virtual mouse position (UV space, including any UV crop) to the scene
-     * coordinate space layer origins use. The camera window is what is actually shown,
-     * so cover/fill cropping has to be accounted for or the cursor drifts on that axis.
+     * Maps the virtual mouse position (UV space, including any UV crop) to the
+     * authored scene space layer origins and SceneScript use. The camera window
+     * is what is actually shown, so cover/fill cropping has to be accounted for
+     * or the cursor drifts on that axis. `worldScale` is the inverse of the
+     * screen-mask origin expansion applied by mapOriginToWorld().
      */
     [[nodiscard]] static glm::vec3 mapMousePositionToWorld (
 	const glm::vec2& mousePosition, float ustart, float uend, float vstart, float vend, float sceneWidth,
-	float sceneHeight, float shownWidth, float shownHeight
+	float sceneHeight, float shownWidth, float shownHeight, float worldScale = 1.0f
     );
 
 protected:
@@ -181,6 +194,8 @@ private:
     /** World-space size of the camera projection (what objects position themselves against) */
     float m_projectionWidth = 0.0f;
     float m_projectionHeight = 0.0f;
+    /** Authored-origin <-> rendered-world mapping (identity unless a screen mask was detected) */
+    Data::Utils::SceneSpace m_sceneSpace = {};
     /** Pixel size the scene renders at (output viewport * render scale) */
     float m_renderWidth = 0.0f;
     float m_renderHeight = 0.0f;

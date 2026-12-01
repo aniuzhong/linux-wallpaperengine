@@ -13,6 +13,7 @@
 
 #include "WallpaperEngine/Data/Model/Wallpaper.h"
 #include "WallpaperEngine/Data/Parsers/ObjectParser.h"
+#include "WallpaperEngine/Data/Utils/SceneWorldScale.h"
 
 #include <algorithm>
 #include <cmath>
@@ -156,6 +157,29 @@ CScene::CScene (
 
     this->m_projectionWidth = width;
     this->m_projectionHeight = height;
+
+    // Some 2D wallpapers were authored on a larger canvas than the projection
+    // and draw a large foreground frame (cockpit/screen mask) after their HUD.
+    // Their origins have to be expanded about the projection centre to land in
+    // the mask's alpha holes. This is a compatibility heuristic, not a general
+    // WE scene rule; see Data/Utils/SceneWorldScale.h. 3D origins are already
+    // world-space, so only 2D scenes are considered.
+    this->m_sceneSpace = {};
+    if (!isPerspective) {
+	const auto worldScale = Data::Utils::computeSceneWorldScale (scene->objects, width, height);
+
+	if (worldScale.scale > 1.0f) {
+	    this->m_sceneSpace = {
+		.center = { width * 0.5f, height * 0.5f },
+		.scale = worldScale.scale,
+	    };
+
+	    sLog.out (
+		"Scene compatibility: screen mask ", worldScale.maskObjectId, " maps authored origins by ",
+		worldScale.scale, "x"
+	    );
+	}
+    }
 
     // pixel size the scene renders at: the output viewport scaled by --render-scale,
     // falling back to the projection size when the caller did not provide one
@@ -1125,6 +1149,15 @@ int CScene::getWidth () const { return static_cast<int> (this->m_projectionWidth
 
 int CScene::getHeight () const { return static_cast<int> (this->m_projectionHeight); }
 
+glm::vec3 CScene::mapOriginToWorld (const Object& object, const glm::vec3& origin) const {
+    // Child origins are relative to their parent, not to the scene canvas.
+    if (object.parent.has_value ()) {
+	return origin;
+    }
+
+    return this->m_sceneSpace.designToWorld (origin);
+}
+
 const Properties& CScene::getUserProperties () const { return this->m_wallpaperData.project.properties; }
 
 const Project& CScene::getProject () const { return this->m_wallpaperData.project; }
@@ -1399,7 +1432,7 @@ const glm::vec2* CScene::getMousePositionViewport () const { return &this->m_mou
 
 glm::vec3 CScene::mapMousePositionToWorld (
     const glm::vec2& mousePosition, float ustart, float uend, float vstart, float vend, float sceneWidth,
-    float sceneHeight, float shownWidth, float shownHeight
+    float sceneHeight, float shownWidth, float shownHeight, float worldScale
 ) {
     // Undo the UV crop to recover the viewport fractions, then map them onto the world region the
     // camera actually shows. Scaling by the authored projection size alone breaks whenever the
@@ -1412,11 +1445,24 @@ glm::vec3 CScene::mapMousePositionToWorld (
 
     // y keeps the orientation layer origins use for SceneScript (measured from the bottom); only
     // the visible range is scaled by the camera window.
-    return {
+    glm::vec3 result = {
 	sceneWidth / 2.0f + (u - 0.5f) * shownWidth,
 	sceneHeight / 2.0f - (v - 0.5f) * shownHeight,
 	0.0f,
     };
+
+    // Layer origins are expanded into the screen-mask world when the scene has
+    // one, but SceneScript keeps seeing the authored origin values. The cursor
+    // must be expressed in that same authored space, so undo the expansion
+    // instead of applying it a second time. Otherwise a script that assigns
+    // `origin = input.cursorWorldPosition` (the cockpit pointer in 2348914357)
+    // would place its layer outside the camera window near the screen edges.
+    const Data::Utils::SceneSpace space = {
+	.center = { sceneWidth / 2.0f, sceneHeight / 2.0f },
+	.scale = worldScale,
+    };
+
+    return space.worldToDesign (result);
 }
 
 glm::vec3 CScene::getMousePositionWorld () const {
@@ -1425,7 +1471,8 @@ glm::vec3 CScene::getMousePositionWorld () const {
 
     return mapMousePositionToWorld (
 	this->m_mousePosition, uvs.ustart, uvs.uend, uvs.vstart, uvs.vend, static_cast<float> (this->getWidth ()),
-	static_cast<float> (this->getHeight ()), this->m_camera->getWidth (), this->m_camera->getHeight ()
+	static_cast<float> (this->getHeight ()), this->m_camera->getWidth (), this->m_camera->getHeight (),
+	this->m_sceneSpace.scale
     );
 }
 

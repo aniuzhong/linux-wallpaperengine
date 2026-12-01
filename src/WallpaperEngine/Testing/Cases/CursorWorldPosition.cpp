@@ -87,6 +87,33 @@ TEST_CASE ("cursor world position follows the zoomed 2D camera window") {
     CHECK (bottom.y == Catch::Approx (270.0f));
 }
 
+TEST_CASE ("cursor world position undoes the screen-mask origin scale") {
+    // A mask world larger than the projection expands the rendered position of
+    // HUD origins about the canvas centre. SceneScript keeps reading the
+    // authored origin values, so cursorWorldPosition has to undo that expansion
+    // (design = centre + (world - centre) / scale). Scripts that assign
+    // origin = cursorWorldPosition then render back under the actual mouse.
+    const glm::vec3 centre = CScene::mapMousePositionToWorld (
+	{ 0.5f, 0.5f }, 0.0f, 1.0f, 0.0f, 1.0f, kSceneWidth, kSceneHeight, kSceneWidth, kSceneHeight, 1.25f
+    );
+    const glm::vec3 left = CScene::mapMousePositionToWorld (
+	{ 0.0f, 0.5f }, 0.0f, 1.0f, 0.0f, 1.0f, kSceneWidth, kSceneHeight, kSceneWidth, kSceneHeight, 1.25f
+    );
+    const glm::vec3 right = CScene::mapMousePositionToWorld (
+	{ 1.0f, 0.5f }, 0.0f, 1.0f, 0.0f, 1.0f, kSceneWidth, kSceneHeight, kSceneWidth, kSceneHeight, 1.25f
+    );
+    const glm::vec3 top = CScene::mapMousePositionToWorld (
+	{ 0.5f, 0.0f }, 0.0f, 1.0f, 0.0f, 1.0f, kSceneWidth, kSceneHeight, kSceneWidth, kSceneHeight, 1.25f
+    );
+
+    CHECK (centre.x == Catch::Approx (960.0f));
+    CHECK (centre.y == Catch::Approx (540.0f));
+    CHECK (left.x == Catch::Approx (192.0f));
+    CHECK (left.y == Catch::Approx (540.0f));
+    CHECK (right.x == Catch::Approx (1728.0f));
+    CHECK (top.y == Catch::Approx (972.0f));
+}
+
 TEST_CASE ("cursor world position undoes a cropped UV range") {
     // updateMouse stores the mouse in scene UV space. When the render target only
     // shows a sub-rectangle, mapMousePositionToWorld has to recover the viewport

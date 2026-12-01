@@ -99,7 +99,7 @@ protected:
      * Typed objects (image/particle/text) keep their own scale/angle fields;
      * generic objects use the group fields on ObjectData.
      */
-    [[nodiscard]] static LocalTransform localTransform (const Object& object);
+    [[nodiscard]] LocalTransform localTransform (const Object& object) const;
 
     /** Builds the object's local-to-parent matrix (translation, Rz * Ry * Rx, scale). */
     [[nodiscard]] static glm::mat4 localToParentMatrix (const LocalTransform& transform);

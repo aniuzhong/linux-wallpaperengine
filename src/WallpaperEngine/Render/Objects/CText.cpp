@@ -16,6 +16,7 @@
 #include "WallpaperEngine/Data/Model/DynamicValue.h"
 #include "WallpaperEngine/Data/Model/Object.h"
 #include "WallpaperEngine/Data/Model/UserSetting.h"
+#include "WallpaperEngine/Data/Utils/TextAnchor.h"
 #include "WallpaperEngine/Logging/Log.h"
 #include "WallpaperEngine/Render/CFBO.h"
 #include "WallpaperEngine/Render/Camera.h"
@@ -879,24 +880,20 @@ glm::vec4 CText::resolveDrawColor () const {
 }
 
 glm::vec3 CText::anchorOffset (const glm::vec3& scale, bool topIsPositive) const {
-    glm::vec3 result = { 0.0f, 0.0f, 0.0f };
+    // Anchoring is pure math on layout values; keep it out of the renderer so
+    // it can be covered by unit tests (see Data/Utils/TextAnchor.h).
+    const Data::Utils::TextAnchorInput input = {
+	.contentSize = m_contentSize,
+	.boxSize = m_boxSize,
+	.padding = m_text.padding,
+	.anchor = m_text.anchor,
+	.alignment = m_text.alignment,
+	.verticalAlignment = m_text.verticalalign,
+	.scale = scale,
+	.topIsPositive = topIsPositive,
+    };
 
-    // Use the glyph content instead of the stable layout box. Padding and the
-    // 64px quantization are render-target details and must not move anchored
-    // text relative to the scene.
-    if (m_text.anchor.find ("left") != std::string::npos) {
-	result.x += m_contentSize.x * scale.x * 0.5f;
-    } else if (m_text.anchor.find ("right") != std::string::npos) {
-	result.x -= m_contentSize.x * scale.x * 0.5f;
-    }
-
-    if (m_text.anchor.find ("top") != std::string::npos) {
-	result.y += (topIsPositive ? 1.0f : -1.0f) * m_contentSize.y * scale.y * 0.5f;
-    } else if (m_text.anchor.find ("bottom") != std::string::npos) {
-	result.y += (topIsPositive ? -1.0f : 1.0f) * m_contentSize.y * scale.y * 0.5f;
-    }
-
-    return result;
+    return Data::Utils::computeTextAnchorOffset (input);
 }
 
 void CText::render () {
