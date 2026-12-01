@@ -5,6 +5,8 @@
 #include <sstream>
 #include <utility>
 
+#include <glm/gtc/matrix_transform.hpp>
+
 #include "WallpaperEngine/Data/Model/Object.h"
 #include "WallpaperEngine/Logging/Log.h"
 #include "WallpaperEngine/Render/CFBO.h"
@@ -35,6 +37,7 @@ const GLfloat kPassTexCoord[] = {
 EffectChain::EffectChain (CRenderable& owner, const std::vector<ImageEffectUniquePtr>& effects, const glm::vec2& size) :
     m_owner (owner), m_effects (effects), m_size (size) {
     this->setupQuad ();
+    this->updateLayerSpaceQuad ();
     this->build ();
 }
 
@@ -48,6 +51,10 @@ EffectChain::~EffectChain () {
     if (this->m_texCoordBuffer != kNoBuffer) {
 	glDeleteBuffers (1, &this->m_texCoordBuffer);
     }
+
+    if (this->m_layerSpacePositionBuffer != kNoBuffer) {
+	glDeleteBuffers (1, &this->m_layerSpacePositionBuffer);
+    }
 }
 
 void EffectChain::setSize (const glm::vec2& size) {
@@ -56,6 +63,7 @@ void EffectChain::setSize (const glm::vec2& size) {
     }
 
     this->m_size = size;
+    this->updateLayerSpaceQuad ();
 
     if (this->m_passes.empty ()) {
 	return;
@@ -103,6 +111,34 @@ void EffectChain::setupQuad () {
     glBufferData (GL_ARRAY_BUFFER, sizeof (kPassTexCoord), kPassTexCoord, GL_STATIC_DRAW);
 
     glBindBuffer (GL_ARRAY_BUFFER, 0);
+}
+
+void EffectChain::updateLayerSpaceQuad () {
+    // No-target passes always draw into the layer-sized main/sub targets, so
+    // the chain size is also the pixel space their shaders address.
+    if (this->m_size.x <= 0.0f || this->m_size.y <= 0.0f) {
+	this->m_layerSpaceProjection = glm::mat4 (1.0f);
+	this->m_layerSpaceProjectionInverse = glm::mat4 (1.0f);
+	return;
+    }
+
+    if (this->m_layerSpacePositionBuffer == kNoBuffer) {
+	glGenBuffers (1, &this->m_layerSpacePositionBuffer);
+    }
+
+    const GLfloat width = this->m_size.x;
+    const GLfloat height = this->m_size.y;
+    const GLfloat positions[] = {
+	0.0f,  height, 0.0f, 0.0f, 0.0f, 0.0f, width, height, 0.0f,
+	width, height, 0.0f, 0.0f, 0.0f, 0.0f, width, 0.0f,   0.0f,
+    };
+
+    glBindBuffer (GL_ARRAY_BUFFER, this->m_layerSpacePositionBuffer);
+    glBufferData (GL_ARRAY_BUFFER, sizeof (positions), positions, GL_DYNAMIC_DRAW);
+    glBindBuffer (GL_ARRAY_BUFFER, 0);
+
+    this->m_layerSpaceProjection = glm::ortho (0.0f, width, 0.0f, height, -1.0f, 1.0f);
+    this->m_layerSpaceProjectionInverse = glm::inverse (this->m_layerSpaceProjection);
 }
 
 void EffectChain::build () {
@@ -337,12 +373,30 @@ void EffectChain::render (const std::shared_ptr<const TextureProvider>& input) {
 	pass->setDestination (drawTo);
 	pass->setInput (asInput);
 	pass->setPreviousInput (inTargetEffectSequence ? effectInput : nullptr);
-	pass->setPosition (this->m_positionBuffer);
+
+	const bool layerSpace = pass->usesLayerSpaceVertex ();
+
+	// g_Texture0Resolution describes the sampled input, not the layer target.
+	// When a layer-space pass reads a reduced intermediate, scale its texel
+	// offsets back into layer pixels (WE exposes this as TextureReductionScale).
+	// Clip-space passes keep the uniform at 1 because their shaders do not use
+	// it for geometry.
+	const float reductionScale
+	    = layerSpace && drawTo != nullptr && asInput != nullptr && asInput->getRealWidth () > 0
+	    ? static_cast<float> (drawTo->getRealWidth ()) / static_cast<float> (asInput->getRealWidth ())
+	    : 1.0f;
+
+	pass->setTextureReductionScale (reductionScale);
+	pass->setPosition (layerSpace ? this->m_layerSpacePositionBuffer : this->m_positionBuffer);
 	pass->setTexCoord (this->m_texCoordBuffer);
-	pass->setModelViewProjectionMatrix (&this->m_identity);
-	pass->setModelViewProjectionMatrixInverse (&this->m_identity);
+
+	const glm::mat4* projection = layerSpace ? &this->m_layerSpaceProjection : &this->m_identity;
+	const glm::mat4* projectionInverse = layerSpace ? &this->m_layerSpaceProjectionInverse : &this->m_identity;
+
+	pass->setModelViewProjectionMatrix (projection);
+	pass->setModelViewProjectionMatrixInverse (projectionInverse);
 	pass->setModelMatrix (&this->m_identity);
-	pass->setViewProjectionMatrix (&this->m_identity);
+	pass->setViewProjectionMatrix (projection);
 	pass->render ();
 
 	if (pass->getTarget ().has_value ()) {

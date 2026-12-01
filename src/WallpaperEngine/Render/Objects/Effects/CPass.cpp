@@ -594,6 +594,8 @@ void CPass::setTexCoord (GLuint texcoord) { this->a_TexCoord = texcoord; }
 
 void CPass::setPosition (GLuint position) { this->a_Position = position; }
 
+void CPass::setTextureReductionScale (float scale) { this->m_textureReductionScale = scale; }
+
 const MaterialPass& CPass::getPass () const { return this->m_pass; }
 
 std::optional<std::reference_wrapper<std::string>> CPass::getTarget () const { return this->m_target; }
@@ -685,32 +687,21 @@ void CPass::setupShaders () {
 	passTextures.insert_or_assign (index, texture);
     }
 
-    // The effect chain draws a clip-space fullscreen quad. The stock skew
-    // effect also has a "Vertex" mode that assumes the layer-space (pixel)
-    // quad used by Wallpaper Engine, so on this geometry its offsets are in
-    // the wrong space and can push the whole layer out of its FBO. Evaluate
-    // skew in UV mode instead; this preserves the small skew used by most
-    // scenes and keeps large values visible. It is a compatibility fallback
-    // until pixel-space effect geometry is implemented. Only passes that
-    // explicitly request MODE=1 with the stock skew shader are affected.
-    ComboMap combos = this->m_combos;
-    ComboMap overrideCombos = this->m_override.combos;
+    // Stock skew's "Vertex" mode offsets positions in layer pixels. The effect
+    // chain selects a layer-space quad + ortho projection for that pass so the
+    // shader's g_Texture0Resolution-based offsets land in the right space.
+    // Other passes stay clip-space: several stock shaders (blur/godrays/etc.)
+    // write gl_Position directly from a_Position and require -1..1 geometry.
+    const auto overrideMode = this->m_override.combos.find ("MODE");
+    const auto materialMode = this->m_combos.find ("MODE");
+    const int mode = overrideMode != this->m_override.combos.end ()
+	? overrideMode->second
+	: (materialMode != this->m_combos.end () ? materialMode->second : 0);
 
-    if (shaderName == "effects/skew") {
-	auto disableVertexMode = [] (ComboMap& values) {
-	    const auto mode = values.find ("MODE");
-
-	    if (mode != values.end () && mode->second == 1) {
-		mode->second = 0;
-	    }
-	};
-
-	disableVertexMode (combos);
-	disableVertexMode (overrideCombos);
-    }
+    this->m_layerSpaceVertex = shaderName == "effects/skew" && mode == 1;
 
     this->m_shader = new Render::Shaders::Shader (
-	this->m_renderable.getAssetLocator (), shaderName, combos, overrideCombos, passTextures,
+	this->m_renderable.getAssetLocator (), shaderName, this->m_combos, this->m_override.combos, passTextures,
 	this->m_override.textures, this->m_override.constants
     );
 
@@ -921,7 +912,7 @@ void CPass::setupTextureUniforms () {
     this->addUniform ("g_Texture5", 5);
     this->addUniform ("g_Texture6", 6);
     this->addUniform ("g_Texture7", 7);
-    this->addUniform ("g_TextureReductionScale", 1.0f);
+    this->addUniform ("g_TextureReductionScale", &this->m_textureReductionScale);
     this->m_texture0Resolution = *texture->getResolution ();
     this->addUniform ("g_Texture0Resolution", &this->m_texture0Resolution);
 

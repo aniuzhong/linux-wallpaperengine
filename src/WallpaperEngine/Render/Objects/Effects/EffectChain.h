@@ -39,8 +39,12 @@ class CPass;
  * The chain takes an already-rendered input texture, runs every visible
  * effect in order and leaves the final result in an internal FBO. It handles
  * effect FBOs, multi-pass targets/binds, pass overrides and effect scripts.
- * Geometry is a clip-space quad, so the chain is independent from the layer's
- * scene transform; the caller composites getOutputTexture() itself.
+ * Passes with an explicit effect target are fullscreen clip-space resamples,
+ * exactly like WE's offscreen effect passes. Passes that write back to the
+ * layer use a layer-space quad with an ortho projection: WE's final effect
+ * pass expects pixel positions, so vertex effects (skew, foliagesway) offset
+ * in layer pixels and the chain stays independent from the scene transform.
+ * The caller composites getOutputTexture() itself.
  */
 class EffectChain {
 public:
@@ -75,6 +79,7 @@ private:
     void createLayerTargets (const glm::vec2& size);
 
     void setupQuad ();
+    void updateLayerSpaceQuad ();
 
     CRenderable& m_owner;
     const std::vector<Data::Model::ImageEffectUniquePtr>& m_effects;
@@ -99,10 +104,14 @@ private:
 
     GLuint m_positionBuffer = GL_NONE;
     GLuint m_texCoordBuffer = GL_NONE;
+    /** Layer-space quad used by passes that write back to the layer (pixels). */
+    GLuint m_layerSpacePositionBuffer = GL_NONE;
+    glm::mat4 m_layerSpaceProjection = glm::mat4 (1.0f);
+    glm::mat4 m_layerSpaceProjectionInverse = glm::mat4 (1.0f);
 
     /**
-     * Identity matrices uploaded for effect passes. Effect geometry is a
-     * clip-space quad, so the shader's MVP must not apply the scene camera.
+     * Identity matrices uploaded for clip-space effect passes. The shader's
+     * MVP must not apply the layer or scene transform there.
      */
     glm::mat4 m_identity = glm::mat4 (1.0f);
 };

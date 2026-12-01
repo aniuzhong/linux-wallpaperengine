@@ -46,6 +46,8 @@ public:
     void setPreviousInput (std::shared_ptr<const TextureProvider> input);
     void setTexCoord (GLuint texcoord);
     void setPosition (GLuint position);
+    /** Scale used by g_TextureReductionScale when the input and target differ. */
+    void setTextureReductionScale (float scale);
     void setModelViewProjectionMatrix (const glm::mat4* projection);
     void setModelViewProjectionMatrixInverse (const glm::mat4* projection);
     void setModelMatrix (const glm::mat4* model);
@@ -59,6 +61,8 @@ public:
     [[nodiscard]] std::shared_ptr<const FBOProvider> getFBOProvider () const;
     [[nodiscard]] const CRenderable& getRenderable () const;
     [[nodiscard]] const MaterialPass& getPass () const;
+    /** Whether this pass expects layer-space (pixel) vertex positions. */
+    [[nodiscard]] bool usesLayerSpaceVertex () const { return this->m_layerSpaceVertex; }
     [[nodiscard]] std::optional<std::reference_wrapper<std::string>> getTarget () const;
     [[nodiscard]] Render::Shaders::Shader* getShader () const;
     [[nodiscard]] GLuint getProgramID () const;
@@ -213,6 +217,10 @@ private:
     std::map<std::string, ReferenceUniformEntry*> m_referenceUniforms = {};
     BlendingMode m_blendingmode = BlendingMode_Normal;
     bool m_isCompositionPass = false;
+    /** Stock skew vertex mode offsets positions in layer pixels. */
+    bool m_layerSpaceVertex = false;
+    /** Converts input texels to render-target texels for g_TextureReductionScale. */
+    float m_textureReductionScale = 1.0f;
     const glm::mat4* m_modelViewProjectionMatrix;
     const glm::mat4* m_modelViewProjectionMatrixInverse;
     const glm::mat4* m_modelMatrix;
