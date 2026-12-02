@@ -2,6 +2,7 @@
 
 #include <functional>
 #include <glm/gtc/type_ptr.hpp>
+#include <memory>
 #include <utility>
 
 #include "../../TextureProvider.h"
@@ -118,14 +119,22 @@ private:
 
     class UniformEntry {
     public:
-	UniformEntry (const GLint id, std::string name, UniformType type, const void* value, int count) :
-	    id (id), name (std::move (name)), type (type), value (value), count (count) { }
+	UniformEntry (
+	    const GLint id, std::string name, UniformType type, const void* value, int count,
+	    std::shared_ptr<const void> ownedValue = nullptr
+	) :
+	    id (id), name (std::move (name)), type (type), value (value), count (count),
+	    ownedValue (std::move (ownedValue)) { }
 
 	const GLint id;
 	std::string name;
 	UniformType type;
 	const void* value;
 	int count;
+
+    private:
+	/** Keeps value alive when the uniform was registered by value. */
+	std::shared_ptr<const void> ownedValue;
     };
 
     class ReferenceUniformEntry {
@@ -158,6 +167,8 @@ private:
     };
 
     static GLuint compileShader (const char* shader, GLuint type);
+    void cleanupProgram ();
+    void cleanupResources ();
     void setupShaders ();
     void setupShaderVariables ();
     void setupUniforms ();
@@ -248,14 +259,14 @@ private:
      */
     std::map<int, std::shared_ptr<TextureChainEntry>> m_textures = {};
 
-    Render::Shaders::Shader* m_shader = nullptr;
+    std::unique_ptr<Render::Shaders::Shader> m_shader = nullptr;
 
     std::shared_ptr<const CFBO> m_drawTo = nullptr;
     std::shared_ptr<const TextureProvider> m_input = nullptr;
     std::shared_ptr<const TextureProvider> m_previousInput = nullptr;
     glm::vec4 m_texture0Resolution = {};
 
-    GLuint m_programID;
+    GLuint m_programID = GL_NONE;
 
     // shader variables used temporary
     GLint g_Texture0Rotation;

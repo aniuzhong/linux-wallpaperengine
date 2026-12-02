@@ -12,6 +12,7 @@
 #include <optional>
 #include <set>
 #include <sstream>
+#include <string_view>
 
 #include <glm/glm.hpp>
 #include <glm/gtc/matrix_transform.hpp>
@@ -775,77 +776,7 @@ void CImage::setup () {
 		continue;
 	    }
 
-	    const auto fboProvider = std::make_shared<FBOProvider> (this);
-
-	    // create all the fbos for this effect
-	    for (const auto& fbo : cur->effect->fbos) {
-		fboProvider->create (*fbo, this->m_texture->getFlags (), this->m_fboSize);
-	    }
-
-	    // TODO: MAKE USE OF ZIP OPERATOR IN BOOST? WAY OVERKILL JUST FOR THIS...
-
-	    auto curEffect = cur->effect->passes.begin ();
-	    auto endEffect = cur->effect->passes.end ();
-	    auto curOverride = cur->passOverrides.begin ();
-	    auto endOverride = cur->passOverrides.end ();
-
-	    for (; curEffect != endEffect; ++curEffect) {
-		if (!(*curEffect)->material.has_value ()) {
-		    if (!(*curEffect)->command.has_value ()) {
-			sLog.error ("Pass without material and command not supported");
-			continue;
-		    }
-
-		    if (!(*curEffect)->source.has_value ()) {
-			sLog.error ("Pass without material and source not supported");
-			continue;
-		    }
-
-		    if (!(*curEffect)->target.has_value ()) {
-			sLog.error ("Pass without material and target not supported");
-			continue;
-		    }
-
-		    if ((*curEffect)->command != Command_Copy) {
-			sLog.error ("Only copy command is supported for pass without material");
-			continue;
-		    }
-
-		    auto virtualPass
-			= std::make_unique<MaterialPass> (MaterialPass { .blending = BlendingMode_Normal,
-									 .cullmode = CullingMode_Disable,
-									 .depthtest = DepthtestMode_Disabled,
-									 .depthwrite = DepthwriteMode_Disabled,
-									 .shader = "commands/copy",
-									 .textures = { { 0, *(*curEffect)->source } },
-									 .combos = {},
-									 .constants = {} });
-
-		    const auto& config = *this->m_virtualPassess.emplace_back (std::move (virtualPass));
-
-		    // build a pass for a copy shader
-		    this->m_passes.push_back (new CPass (
-			*this, fboProvider, config, std::nullopt, std::nullopt, (*curEffect)->target.value ()
-		    ));
-		} else {
-		    for (auto& pass : (*curEffect)->material.value ()->passes) {
-			const auto override = curOverride != endOverride
-			    ? **curOverride
-			    : std::optional<std::reference_wrapper<const ImageEffectPassOverride>> (std::nullopt);
-			const auto target = (*curEffect)->target.has_value ()
-			    ? *(*curEffect)->target
-			    : std::optional<std::reference_wrapper<std::string>> (std::nullopt);
-
-			this->m_passes.push_back (
-			    new CPass (*this, fboProvider, *pass, override, (*curEffect)->binds, target)
-			);
-		    }
-
-		    if (curOverride != endOverride) {
-			++curOverride;
-		    }
-		}
-	    }
+	    this->setupEffect (*cur);
 	}
     }
 
@@ -928,6 +859,114 @@ void CImage::setup () {
     // initialise the local/clip transform so the first hit test is accurate
     this->updateScreenSpacePosition ();
     this->m_initialized = true;
+}
+
+void CImage::setupEffect (const ImageEffect& effect) {
+    if (effect.effect == nullptr) {
+	return;
+    }
+
+    const size_t passCountBefore = this->m_passes.size ();
+    const size_t virtualPassCountBefore = this->m_virtualPassess.size ();
+
+    try {
+	const auto fboProvider = std::make_shared<FBOProvider> (this);
+
+	// create all the fbos for this effect
+	for (const auto& fbo : effect.effect->fbos) {
+	    fboProvider->create (*fbo, this->m_texture->getFlags (), this->m_fboSize);
+	}
+
+	// TODO: MAKE USE OF ZIP OPERATOR IN BOOST? WAY OVERKILL JUST FOR THIS...
+
+	auto curEffect = effect.effect->passes.begin ();
+	auto endEffect = effect.effect->passes.end ();
+	auto curOverride = effect.passOverrides.begin ();
+	auto endOverride = effect.passOverrides.end ();
+
+	for (; curEffect != endEffect; ++curEffect) {
+	    if (!(*curEffect)->material.has_value ()) {
+		if (!(*curEffect)->command.has_value ()) {
+		    sLog.error ("Pass without material and command not supported");
+		    continue;
+		}
+
+		if (!(*curEffect)->source.has_value ()) {
+		    sLog.error ("Pass without material and source not supported");
+		    continue;
+		}
+
+		if (!(*curEffect)->target.has_value ()) {
+		    sLog.error ("Pass without material and target not supported");
+		    continue;
+		}
+
+		if ((*curEffect)->command != Command_Copy) {
+		    sLog.error ("Only copy command is supported for pass without material");
+		    continue;
+		}
+
+		auto virtualPass
+		    = std::make_unique<MaterialPass> (MaterialPass { .blending = BlendingMode_Normal,
+								     .cullmode = CullingMode_Disable,
+								     .depthtest = DepthtestMode_Disabled,
+								     .depthwrite = DepthwriteMode_Disabled,
+								     .shader = "commands/copy",
+								     .textures = { { 0, *(*curEffect)->source } },
+								     .combos = {},
+								     .constants = {} });
+
+		const auto& config = *this->m_virtualPassess.emplace_back (std::move (virtualPass));
+
+		// build a pass for a copy shader
+		this->m_passes.push_back (
+		    new CPass (*this, fboProvider, config, std::nullopt, std::nullopt, (*curEffect)->target.value ())
+		);
+	    } else {
+		for (auto& pass : (*curEffect)->material.value ()->passes) {
+		    const auto override = curOverride != endOverride
+			? **curOverride
+			: std::optional<std::reference_wrapper<const ImageEffectPassOverride>> (std::nullopt);
+		    const auto target = (*curEffect)->target.has_value ()
+			? *(*curEffect)->target
+			: std::optional<std::reference_wrapper<std::string>> (std::nullopt);
+
+		    this->m_passes.push_back (
+			new CPass (*this, fboProvider, *pass, override, (*curEffect)->binds, target)
+		    );
+		}
+
+		if (curOverride != endOverride) {
+		    ++curOverride;
+		}
+	    }
+	}
+    } catch (const std::exception& ex) {
+	// A broken effect must not take the whole layer (and its scripts) down.
+	// Roll back only the passes/FBO references created by this effect.
+	for (size_t index = passCountBefore; index < this->m_passes.size (); ++index) {
+	    delete this->m_passes[index];
+	}
+	this->m_passes.resize (passCountBefore);
+	this->m_virtualPassess.resize (virtualPassCountBefore);
+
+	std::string_view message = ex.what ();
+	// Shader diagnostics start with the compiler log; keep the effect log on
+	// its first meaningful line instead of copying the full source dump.
+	if (const auto start = message.find_first_not_of ("\r\n"); start != std::string_view::npos) {
+	    message.remove_prefix (start);
+	} else {
+	    message = {};
+	}
+	if (const auto newline = message.find ('\n'); newline != std::string_view::npos) {
+	    message = message.substr (0, newline);
+	}
+
+	sLog.error (
+	    "Skipping effect ", effect.id, " (", effect.name, ") on object ", this->getId (),
+	    " after setup failed: ", message
+	);
+    }
 }
 
 void CImage::setupPasses () {

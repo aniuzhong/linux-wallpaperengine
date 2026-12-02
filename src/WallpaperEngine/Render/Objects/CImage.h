@@ -87,6 +87,8 @@ protected:
 
 private:
     bool loadPuppetMesh (const glm::vec2& size);
+    /** Builds one effect chain; a broken effect is skipped without dropping the layer. */
+    void setupEffect (const ImageEffect& effect);
     void registerEffectScripts ();
     void updateColor4 ();
     void updatePuppetPositionBuffer (const glm::vec2& size);

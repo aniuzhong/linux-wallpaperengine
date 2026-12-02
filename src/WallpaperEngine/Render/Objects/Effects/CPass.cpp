@@ -54,17 +54,24 @@ CPass::CPass (
     m_pass (pass), m_binds (binds.has_value () ? binds.value ().get () : DEFAULT_BINDS),
     m_override (override.has_value () ? override.value ().get () : DEFAULT_OVERRIDE), m_target (target),
     m_blendingmode (pass.blending), m_isCompositionPass (compositionPass), m_vao (GL_NONE) {
-    this->setupShaders ();
-    glGenVertexArrays (1, &m_vao);
+    try {
+	this->setupShaders ();
+	glGenVertexArrays (1, &m_vao);
+    } catch (...) {
+	// The constructor never completes, so the destructor will not run.
+	// Release every resource created before the failure.
+	this->cleanupResources ();
+	throw;
+    }
 }
 
-CPass::~CPass () {
-    glDeleteVertexArrays (1, &m_vao);
-    this->m_vao = GL_NONE;
+CPass::~CPass () { this->cleanupResources (); }
 
+void CPass::cleanupProgram () {
     // destroy shader programs
     if (!glIsProgram (this->m_programID)) {
-	return; // program already invalid or deleted
+	this->m_programID = GL_NONE;
+	return;
     }
 
     GLint shaderCount = 0;
@@ -82,7 +89,36 @@ CPass::~CPass () {
     }
 
     glDeleteProgram (this->m_programID);
-    this->m_programID = 0;
+    this->m_programID = GL_NONE;
+}
+
+void CPass::cleanupResources () {
+    if (this->m_vao != GL_NONE) {
+	glDeleteVertexArrays (1, &this->m_vao);
+	this->m_vao = GL_NONE;
+    }
+
+    this->cleanupProgram ();
+
+    for (const auto& entry : this->m_uniforms) {
+	delete entry.second;
+    }
+
+    this->m_uniforms.clear ();
+
+    for (const auto& entry : this->m_referenceUniforms) {
+	delete entry.second;
+    }
+
+    this->m_referenceUniforms.clear ();
+
+    for (AttribEntry* entry : this->m_attribs) {
+	delete entry;
+    }
+
+    this->m_attribs.clear ();
+
+    this->m_shader.reset ();
 }
 
 std::shared_ptr<const TextureProvider> CPass::resolveTexture (
@@ -619,7 +655,7 @@ float CPass::getResolvedConstantFloat (const std::string& name, float fallback) 
 
 std::optional<std::reference_wrapper<std::string>> CPass::getTarget () const { return this->m_target; }
 
-Render::Shaders::Shader* CPass::getShader () const { return this->m_shader; }
+Render::Shaders::Shader* CPass::getShader () const { return this->m_shader.get (); }
 
 GLuint CPass::getProgramID () const { return this->m_programID; }
 
@@ -655,6 +691,7 @@ GLuint CPass::compileShader (const char* shader, GLuint type) {
 	    // shader compilation failed completely, dump the info log and the source code, then throw an exception
 	    std::stringstream buffer;
 	    buffer << logBuffer.c_str () << std::endl << "Compiled source code:" << std::endl << shader;
+	    glDeleteShader (shaderID);
 	    sLog.exception (buffer.str ());
 	} else {
 	    // some warning was emitted, log the warning and keep chuging along
@@ -720,7 +757,7 @@ void CPass::setupShaders () {
     this->m_stockSkewVertexPass = shaderName == "effects/skew" && mode == 1;
     this->m_layerSpaceVertex = this->m_stockSkewVertexPass;
 
-    this->m_shader = new Render::Shaders::Shader (
+    this->m_shader = std::make_unique<Render::Shaders::Shader> (
 	this->m_renderable.getAssetLocator (), shaderName, this->m_combos, this->m_override.combos, passTextures,
 	this->m_override.textures, this->m_override.constants
     );
@@ -730,7 +767,17 @@ void CPass::setupShaders () {
 
     // compile the shaders
     const GLuint vertexShaderID = compileShader (vertex.c_str (), GL_VERTEX_SHADER);
-    const GLuint fragmentShaderID = compileShader (fragment.c_str (), GL_FRAGMENT_SHADER);
+    GLuint fragmentShaderID = GL_NONE;
+
+    try {
+	fragmentShaderID = compileShader (fragment.c_str (), GL_FRAGMENT_SHADER);
+    } catch (...) {
+	// compileShader already deleted the failing fragment shader; the vertex
+	// shader was compiled successfully and still needs cleanup.
+	glDeleteShader (vertexShaderID);
+	throw;
+    }
+
     // create the final program
     this->m_programID = glCreateProgram ();
     // link the shaders together
@@ -1060,11 +1107,14 @@ template <typename T> void CPass::addUniform (const std::string& name, UniformTy
 	delete it->second;
     }
 
-    // build a copy of the value and allocate it somewhere
-    T* newValue = new T (value);
+    // Constants are submitted by value; keep an owned copy alive for the entry.
+    auto ownedValue = std::make_shared<T> (value);
+    const T* ownedPointer = ownedValue.get ();
 
     // uniform found, add it to the list
-    this->m_uniforms.insert_or_assign (name, new UniformEntry (id, name, type, newValue, 1));
+    this->m_uniforms.insert_or_assign (
+	name, new UniformEntry (id, name, type, ownedPointer, 1, std::move (ownedValue))
+    );
 }
 
 template <typename T> void CPass::addUniform (const std::string& name, UniformType type, T* value, int count) {
