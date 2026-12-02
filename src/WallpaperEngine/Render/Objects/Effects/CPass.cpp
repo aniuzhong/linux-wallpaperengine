@@ -195,7 +195,8 @@ void CPass::setupRenderTexture () {
     this->bindTextureOverrides (animation.currentTexture, texture0);
 
     if (texture0 != nullptr) {
-	this->m_texture0Resolution = *texture0->getResolution ();
+	this->m_texture0Resolution = this->m_texture0ResolutionOverride != nullptr ? *this->m_texture0ResolutionOverride
+										   : *texture0->getResolution ();
     }
 
     // used in animations when one of the frames is vertical instead of horizontal

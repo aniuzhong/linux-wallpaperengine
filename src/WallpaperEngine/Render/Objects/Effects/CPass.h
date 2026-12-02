@@ -48,6 +48,8 @@ public:
     void setPosition (GLuint position);
     /** Scale used by g_TextureReductionScale when the input and target differ. */
     void setTextureReductionScale (float scale);
+    /** Override g_Texture0Resolution (used by the image-layer skew pass). */
+    void setTexture0ResolutionOverride (const glm::vec4* value) { this->m_texture0ResolutionOverride = value; }
     void setModelViewProjectionMatrix (const glm::mat4* projection);
     void setModelViewProjectionMatrixInverse (const glm::mat4* projection);
     void setModelMatrix (const glm::mat4* model);
@@ -234,6 +236,8 @@ private:
     bool m_stockSkewVertexPass = false;
     /** Converts input texels to render-target texels for g_TextureReductionScale. */
     float m_textureReductionScale = 1.0f;
+    /** Non-null while a pass needs a logical resolution instead of the input texture's. */
+    const glm::vec4* m_texture0ResolutionOverride = nullptr;
     const glm::mat4* m_modelViewProjectionMatrix;
     const glm::mat4* m_modelViewProjectionMatrixInverse;
     const glm::mat4* m_modelMatrix;

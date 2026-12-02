@@ -60,6 +60,8 @@ public:
     [[nodiscard]] GLuint getSceneSpacePosition () const;
     [[nodiscard]] GLuint getCopySpacePosition () const;
     [[nodiscard]] GLuint getPassSpacePosition () const;
+    /** Layer-pixel quad (0..m_size) used by local-space vertex effects. */
+    [[nodiscard]] GLuint getLocalSpacePosition () const;
     [[nodiscard]] GLuint getTexCoordCopy () const;
     [[nodiscard]] GLuint getTexCoordPass () const;
 
@@ -110,8 +112,11 @@ private:
     GLuint m_sceneSpacePosition;
     GLuint m_copySpacePosition;
     GLuint m_passSpacePosition;
+    GLuint m_localSpacePosition;
     GLuint m_texcoordCopy;
     GLuint m_texcoordPass;
+    /** Logical layer size used by a local-space stock skew pass. */
+    glm::vec4 m_skewResolution = {};
     GLuint m_puppetSpacePosition = GL_NONE;
     GLuint m_puppetTexCoord = GL_NONE;
     GLuint m_puppetIndices = GL_NONE;

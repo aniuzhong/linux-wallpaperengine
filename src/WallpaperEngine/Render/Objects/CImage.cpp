@@ -73,7 +73,7 @@ std::optional<glm::vec3> findMagentaCompositeTint (const Image& image, const std
 CImage::CImage (Wallpapers::CScene& scene, const Image& image) :
     CObject (scene, image), CRenderable (scene, image, *image.model->material), ScriptableObject (scene, image),
     m_sceneSpacePosition (GL_NONE), m_copySpacePosition (GL_NONE), m_passSpacePosition (GL_NONE),
-    m_texcoordCopy (GL_NONE), m_texcoordPass (GL_NONE), m_modelViewProjectionScreen (),
+    m_localSpacePosition (GL_NONE), m_texcoordCopy (GL_NONE), m_texcoordPass (GL_NONE), m_modelViewProjectionScreen (),
     m_modelViewProjectionPass (glm::mat4 (1.0)), m_modelViewProjectionCopy (), m_modelViewProjectionScreenInverse (),
     m_modelViewProjectionPassInverse (glm::inverse (m_modelViewProjectionPass)), m_modelViewProjectionCopyInverse (),
     m_modelMatrix (), m_viewProjectionMatrix (), m_image (image), m_pos (), m_initialized (false) {
@@ -342,6 +342,15 @@ CImage::CImage (Wallpapers::CScene& scene, const Image& image) :
     glBindBuffer (GL_ARRAY_BUFFER, this->m_passSpacePosition);
     glBufferData (GL_ARRAY_BUFFER, sizeof (passSpacePosition), passSpacePosition, GL_STATIC_DRAW);
 
+    // Layer-pixel quad for local-space vertex effects (stock skew). Keep the
+    // scene quad's vertex/UV order (top-left, bottom-left, top-right, ...);
+    // m_localToScreen maps local (0,0) at the top-left with Y down.
+    GLfloat localSpacePosition[] = { 0.0f,   0.0f, 0.0f, 0.0f, size.y, 0.0f, size.x, 0.0f,   0.0f,
+				     size.x, 0.0f, 0.0f, 0.0f, size.y, 0.0f, size.x, size.y, 0.0f };
+    glGenBuffers (1, &this->m_localSpacePosition);
+    glBindBuffer (GL_ARRAY_BUFFER, this->m_localSpacePosition);
+    glBufferData (GL_ARRAY_BUFFER, sizeof (localSpacePosition), localSpacePosition, GL_DYNAMIC_DRAW);
+
     glGenBuffers (1, &this->m_texcoordCopy);
     glBindBuffer (GL_ARRAY_BUFFER, this->m_texcoordCopy);
     glBufferData (GL_ARRAY_BUFFER, sizeof (texcoordCopy), texcoordCopy, GL_STATIC_DRAW);
@@ -387,6 +396,7 @@ CImage::~CImage () {
     glDeleteBuffers (1, &this->m_sceneSpacePosition);
     glDeleteBuffers (1, &this->m_copySpacePosition);
     glDeleteBuffers (1, &this->m_passSpacePosition);
+    glDeleteBuffers (1, &this->m_localSpacePosition);
     glDeleteBuffers (1, &this->m_texcoordCopy);
     glDeleteBuffers (1, &this->m_texcoordPass);
     if (this->m_puppetSpacePosition != GL_NONE) {
@@ -984,6 +994,15 @@ void CImage::setupPasses () {
 		spacePosition = this->getPassSpacePosition ();
 		projection = &this->m_modelViewProjectionPass;
 		inverseProjection = &this->m_modelViewProjectionPassInverse;
+	    } else if (pass->isStockSkewVertexPass () && !this->m_hasPuppetMesh) {
+		// Stock skew's vertex mode offsets positions in layer pixels. The
+		// final pass normally uses a scene-space quad, where those pixel
+		// offsets would be scaled by the layer transform twice (512px of
+		// texture became 271 scene units instead of ~45). Use a layer-pixel
+		// quad with localToScreen instead, exactly like WE's layer effect.
+		spacePosition = this->getLocalSpacePosition ();
+		projection = &this->m_localToScreen;
+		inverseProjection = &this->m_screenToLocal;
 	    } else {
 		spacePosition = this->getSceneSpacePosition ();
 		// Puppet layers without an effect chain of their own hit this path
@@ -1117,9 +1136,24 @@ void CImage::render () {
 
     auto cur = this->m_passes.begin ();
 
+    // The stock skew vertex mode consumes the logical layer size in pixels.
+    // Override g_Texture0Resolution for that pass (the input may be a reduced
+    // intermediate). localToScreen already contains the layer and presentation
+    // Y flips, so the authored left/right sign is preserved.
+    this->m_skewResolution = glm::vec4 (this->m_size.x, this->m_size.y, this->m_size.x, this->m_size.y);
+
     for (const auto end = this->m_passes.end (); cur != end; ++cur) {
 	if (std::next (cur) == end) {
 	    glColorMask (true, true, true, false);
+	}
+
+	if ((*cur)->isStockSkewVertexPass () && std::next (cur) == end && !this->getImage ().model->fullscreen
+	    && !this->m_hasPuppetMesh) {
+	    // m_localToScreen already carries the layer's Y flip (negative
+	    // scale.y) and the presentation flip, so the shader's +g_Right
+	    // already lifts the right edge on screen. Only the logical
+	    // resolution needs to be supplied; the sign stays as authored.
+	    (*cur)->setTexture0ResolutionOverride (&this->m_skewResolution);
 	}
 
 	(*cur)->render ();
@@ -1314,6 +1348,12 @@ void CImage::uploadGeometryBuffers (const glm::vec2& size) {
     glBufferData (GL_ARRAY_BUFFER, sizeof (sceneSpacePosition), sceneSpacePosition, GL_DYNAMIC_DRAW);
     glBindBuffer (GL_ARRAY_BUFFER, this->m_copySpacePosition);
     glBufferData (GL_ARRAY_BUFFER, sizeof (copySpacePosition), copySpacePosition, GL_DYNAMIC_DRAW);
+
+    GLfloat localSpacePosition[] = { 0.0f,   0.0f, 0.0f, 0.0f, size.y, 0.0f, size.x, 0.0f,   0.0f,
+				     size.x, 0.0f, 0.0f, 0.0f, size.y, 0.0f, size.x, size.y, 0.0f };
+    glBindBuffer (GL_ARRAY_BUFFER, this->m_localSpacePosition);
+    glBufferData (GL_ARRAY_BUFFER, sizeof (localSpacePosition), localSpacePosition, GL_DYNAMIC_DRAW);
+
     glBindBuffer (GL_ARRAY_BUFFER, this->m_texcoordCopy);
     glBufferData (GL_ARRAY_BUFFER, sizeof (texcoordCopy), texcoordCopy, GL_DYNAMIC_DRAW);
 
@@ -1468,6 +1508,8 @@ GLuint CImage::getSceneSpacePosition () const { return this->m_sceneSpacePositio
 GLuint CImage::getCopySpacePosition () const { return this->m_copySpacePosition; }
 
 GLuint CImage::getPassSpacePosition () const { return this->m_passSpacePosition; }
+
+GLuint CImage::getLocalSpacePosition () const { return this->m_localSpacePosition; }
 
 GLuint CImage::getTexCoordCopy () const { return this->m_texcoordCopy; }
 
