@@ -16,6 +16,7 @@
 #include "WallpaperEngine/Data/Model/DynamicValue.h"
 #include "WallpaperEngine/Data/Model/Object.h"
 #include "WallpaperEngine/Data/Model/UserSetting.h"
+#include "WallpaperEngine/Data/Utils/SkewTransform.h"
 #include "WallpaperEngine/Data/Utils/TextAnchor.h"
 #include "WallpaperEngine/Logging/Log.h"
 #include "WallpaperEngine/Render/CFBO.h"
@@ -470,17 +471,27 @@ void CText::renderWithEffects (const glm::mat4& mvp) {
     // framebuffer that was active before the text layer started.
     renderState.restoreFramebuffer ();
 
+    // The stock skew vertex pass was skipped inside the chain (it cannot fit
+    // in the layer target); apply the same affine shear to the composite quad
+    // here instead.
+    glm::mat4 compositeMvp = mvp;
+
+    if (this->m_effectChain->hasCompositeSkew ()) {
+	compositeMvp
+	    = mvp * Data::Utils::buildSkewTransform (this->m_logicalSize, this->m_effectChain->getCompositeSkew ());
+    }
+
     const auto output = this->m_effectChain->getOutputTexture ();
 
     if (output == nullptr) {
-	this->draw (mvp, this->resolveDrawColor ());
+	this->draw (compositeMvp, this->resolveDrawColor ());
 	return;
     }
 
     // Color was baked into the base FBO. Apply only the layer alpha here so
     // opacity/glow/blur effects do not multiply the text color a second time.
     glm::vec4 finalColor = { 1.0f, 1.0f, 1.0f, this->resolveDrawColor ().a };
-    this->drawEffectTexture (mvp, finalColor);
+    this->drawEffectTexture (compositeMvp, finalColor);
 }
 
 bool CText::initFreeType () {
@@ -636,6 +647,14 @@ void CText::rebuildTextureFrom (const std::string& text) {
     const int authoredHeight = static_cast<int> (std::max (0.0f, std::ceil (m_text.size.y)));
     const int requiredWidth = std::max (authoredWidth, measured.width);
     const int requiredHeight = std::max (authoredHeight, measured.height);
+
+    // Keep the current unquantized box for geometry-using effects. Unlike
+    // m_boxSize below this may shrink: the stock skew angle follows the live
+    // text aspect, while the FBO stays quantized and grow-only for stability.
+    m_logicalSize = {
+	static_cast<float> (std::max (1, requiredWidth)),
+	static_cast<float> (std::max (1, requiredHeight)),
+    };
 
     m_boxSize.x = std::max (m_boxSize.x, static_cast<float> (quantizeTextBox (static_cast<float> (requiredWidth))));
     m_boxSize.y = std::max (m_boxSize.y, static_cast<float> (quantizeTextBox (static_cast<float> (requiredHeight))));
@@ -853,6 +872,7 @@ bool CText::prepareFrame () {
 	// A font-size change may legitimately make the box smaller; dynamic text
 	// width changes at the same size stay grow-only.
 	m_boxSize = { 0.0f, 0.0f };
+	m_logicalSize = { 0.0f, 0.0f };
 	rebuildTextureFrom (renderedText);
     } else if (renderedText != m_lastRenderedText) {
 	rebuildTextureFrom (renderedText);

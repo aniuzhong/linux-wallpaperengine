@@ -132,6 +132,13 @@ private:
      * FBOs do not get reallocated on every glyph-width change.
      */
     glm::vec2 m_boxSize = { 0.0f, 0.0f };
+    /**
+     * Current unquantized layout box. Effect FBOs use the 64px-quantized
+     * m_boxSize for stability, but WE-sized effects (the stock skew) must see
+     * the live layer aspect or their angles drift when dynamic text changes.
+     * This intentionally follows grow/shrink; m_boxSize stays grow-only.
+     */
+    glm::vec2 m_logicalSize = { 0.0f, 0.0f };
 
     /** Base RGBA target for the glyphs, only allocated when effects are used. */
     std::shared_ptr<CFBO> m_textFBO = nullptr;

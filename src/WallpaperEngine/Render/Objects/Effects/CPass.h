@@ -61,8 +61,19 @@ public:
     [[nodiscard]] std::shared_ptr<const FBOProvider> getFBOProvider () const;
     [[nodiscard]] const CRenderable& getRenderable () const;
     [[nodiscard]] const MaterialPass& getPass () const;
+    /**
+     * Resolved material constant for this pass (effect override first, then the
+     * material's own value), used to read the stock skew transforms.
+     */
+    [[nodiscard]] float getResolvedConstantFloat (const std::string& name, float fallback = 0.0f) const;
     /** Whether this pass expects layer-space (pixel) vertex positions. */
     [[nodiscard]] bool usesLayerSpaceVertex () const { return this->m_layerSpaceVertex; }
+    /**
+     * True only for the stock effects/skew pass in its vertex (MODE=1) form.
+     * EffectChain uses this instead of usesLayerSpaceVertex() so future
+     * layer-space vertex effects are not mistaken for the deferred skew.
+     */
+    [[nodiscard]] bool isStockSkewVertexPass () const { return this->m_stockSkewVertexPass; }
     [[nodiscard]] std::optional<std::reference_wrapper<std::string>> getTarget () const;
     [[nodiscard]] Render::Shaders::Shader* getShader () const;
     [[nodiscard]] GLuint getProgramID () const;
@@ -219,6 +230,8 @@ private:
     bool m_isCompositionPass = false;
     /** Stock skew vertex mode offsets positions in layer pixels. */
     bool m_layerSpaceVertex = false;
+    /** Exact shader/mode identity of the pass deferred to composite time. */
+    bool m_stockSkewVertexPass = false;
     /** Converts input texels to render-target texels for g_TextureReductionScale. */
     float m_textureReductionScale = 1.0f;
     const glm::mat4* m_modelViewProjectionMatrix;

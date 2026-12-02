@@ -12,6 +12,7 @@
 
 #include "WallpaperEngine/Data/Assets/Texture.h"
 #include "WallpaperEngine/Data/Model/Types.h"
+#include "WallpaperEngine/Data/Utils/SkewTransform.h"
 
 namespace WallpaperEngine::Render {
 class CFBO;
@@ -42,9 +43,19 @@ class CPass;
  * Passes with an explicit effect target are fullscreen clip-space resamples,
  * exactly like WE's offscreen effect passes. Passes that write back to the
  * layer use a layer-space quad with an ortho projection: WE's final effect
- * pass expects pixel positions, so vertex effects (skew, foliagesway) offset
- * in layer pixels and the chain stays independent from the scene transform.
- * The caller composites getOutputTexture() itself.
+ * pass expects pixel positions, so the stock skew's vertex mode can address
+ * layer pixels and the chain stays independent from the scene transform.
+ * Other vertex effects remain clip-space until they get their own handling.
+ *
+ * The stock skew vertex pass is special-cased: a full-height shear cannot fit
+ * inside the layer-sized target (it would clip the offset half of the text).
+ * When that exact pass is the chain's last one it is skipped and exposed as
+ * getCompositeSkew(); the caller applies the equivalent affine transform to
+ * its composite quad instead. The pass is matched with
+ * CPass::isStockSkewVertexPass(), not the broader layer-space flag, so future
+ * layer-space vertex effects keep rendering normally. Earlier skew passes are
+ * not deferred and still run through the chain. The caller composites
+ * getOutputTexture() itself.
  */
 class EffectChain {
 public:
@@ -72,6 +83,15 @@ public:
 
     /** The texture holding the last rendered effect result. */
     [[nodiscard]] std::shared_ptr<const TextureProvider> getOutputTexture () const;
+
+    /**
+     * True when the chain's last pass is the stock skew vertex effect and was
+     * skipped during render(). The caller has to apply buildSkewTransform() to
+     * its composite quad instead.
+     */
+    [[nodiscard]] bool hasCompositeSkew () const { return this->m_compositeSkew.valid; }
+    /** Current resolved skew constants (valid after render()). */
+    [[nodiscard]] const Data::Utils::SkewParams& getCompositeSkew () const { return this->m_compositeSkew; }
 
 private:
     void build ();
@@ -101,6 +121,8 @@ private:
     std::shared_ptr<const CFBO> m_currentMainFBO = nullptr;
     std::shared_ptr<const CFBO> m_currentSubFBO = nullptr;
     std::shared_ptr<const TextureProvider> m_output = nullptr;
+    /** Set when the last pass is a stock skew vertex pass handled at composite time. */
+    Data::Utils::SkewParams m_compositeSkew = {};
 
     GLuint m_positionBuffer = GL_NONE;
     GLuint m_texCoordBuffer = GL_NONE;

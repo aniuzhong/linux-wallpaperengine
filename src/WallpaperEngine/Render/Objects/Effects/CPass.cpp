@@ -598,6 +598,24 @@ void CPass::setTextureReductionScale (float scale) { this->m_textureReductionSca
 
 const MaterialPass& CPass::getPass () const { return this->m_pass; }
 
+float CPass::getResolvedConstantFloat (const std::string& name, float fallback) const {
+    const auto overrideIt = this->m_override.constants.find (name);
+
+    if (overrideIt != this->m_override.constants.end () && overrideIt->second != nullptr
+	&& overrideIt->second->value != nullptr) {
+	return overrideIt->second->value->getFloat ();
+    }
+
+    const auto materialIt = this->m_pass.constants.find (name);
+
+    if (materialIt != this->m_pass.constants.end () && materialIt->second != nullptr
+	&& materialIt->second->value != nullptr) {
+	return materialIt->second->value->getFloat ();
+    }
+
+    return fallback;
+}
+
 std::optional<std::reference_wrapper<std::string>> CPass::getTarget () const { return this->m_target; }
 
 Render::Shaders::Shader* CPass::getShader () const { return this->m_shader; }
@@ -698,7 +716,8 @@ void CPass::setupShaders () {
 	? overrideMode->second
 	: (materialMode != this->m_combos.end () ? materialMode->second : 0);
 
-    this->m_layerSpaceVertex = shaderName == "effects/skew" && mode == 1;
+    this->m_stockSkewVertexPass = shaderName == "effects/skew" && mode == 1;
+    this->m_layerSpaceVertex = this->m_stockSkewVertexPass;
 
     this->m_shader = new Render::Shaders::Shader (
 	this->m_renderable.getAssetLocator (), shaderName, this->m_combos, this->m_override.combos, passTextures,

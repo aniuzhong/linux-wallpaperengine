@@ -317,9 +317,29 @@ void EffectChain::registerScripts (const ScriptRegistrar& registrar) {
 
 void EffectChain::render (const std::shared_ptr<const TextureProvider>& input) {
     this->m_output.reset ();
+    this->m_compositeSkew = {};
 
     if (this->m_passes.empty () || input == nullptr || this->m_mainFBO == nullptr) {
 	return;
+    }
+
+    // The stock skew vertex pass is an affine transform of the whole layer
+    // quad. Running it inside the layer-sized target clips the offset half of
+    // the text (a one-height shear cannot fit in a one-height target), so the
+    // last one is deferred to the composite quad. Earlier skew passes are not
+    // deferred: they still render through the chain.
+    //
+    // Match the exact stock skew identity here, not the broader
+    // usesLayerSpaceVertex() flag: future layer-space vertex effects must keep
+    // rendering normally instead of being silently swallowed as a skew.
+    CPass* compositeSkewPass = nullptr;
+
+    if (!this->m_passes.empty ()) {
+	CPass* last = this->m_passes.back ();
+
+	if (last->isStockSkewVertexPass () && !last->getTarget ().has_value ()) {
+	    compositeSkewPass = last;
+	}
     }
 
     // Effect passes overwrite their destinations, but a partial pass (or a
@@ -344,6 +364,17 @@ void EffectChain::render (const std::shared_ptr<const TextureProvider>& input) {
     bool inTargetEffectSequence = false;
 
     for (CPass* pass : this->m_passes) {
+	if (pass == compositeSkewPass) {
+	    this->m_compositeSkew = {
+		.left = pass->getResolvedConstantFloat ("left", 0.0f),
+		.right = pass->getResolvedConstantFloat ("right", 0.0f),
+		.top = pass->getResolvedConstantFloat ("top", 0.0f),
+		.bottom = pass->getResolvedConstantFloat ("bottom", 0.0f),
+		.valid = true,
+	    };
+	    continue;
+	}
+
 	const auto prevDrawTo = drawTo;
 
 	if (pass->getTarget ().has_value ()) {
