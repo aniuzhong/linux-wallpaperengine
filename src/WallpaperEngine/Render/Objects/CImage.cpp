@@ -1014,6 +1014,18 @@ void CImage::setupPasses () {
 	    inverseProjection = &this->m_modelViewProjectionPassInverse;
 	}
 
+	const bool layerSpaceVertex
+	    = pass->usesLayerSpaceVertex () && !this->m_hasPuppetMesh && !this->getImage ().model->fullscreen;
+
+	if (layerSpaceVertex) {
+	    // Layer-space vertex modes (stock skew and custom spin MODE=1) offset
+	    // positions in layer pixels. Intermediate targets need a layer-sized
+	    // ortho; the final scene pass below switches to localToScreen instead.
+	    spacePosition = this->getLocalSpacePosition ();
+	    projection = &this->m_modelViewProjectionLocal;
+	    inverseProjection = &this->m_modelViewProjectionLocalInverse;
+	}
+
 	pass->setModelMatrix (&this->m_modelMatrix);
 	pass->setViewProjectionMatrix (&this->m_viewProjectionMatrix);
 
@@ -1033,12 +1045,13 @@ void CImage::setupPasses () {
 		spacePosition = this->getPassSpacePosition ();
 		projection = &this->m_modelViewProjectionPass;
 		inverseProjection = &this->m_modelViewProjectionPassInverse;
-	    } else if (pass->isStockSkewVertexPass () && !this->m_hasPuppetMesh) {
-		// Stock skew's vertex mode offsets positions in layer pixels. The
-		// final pass normally uses a scene-space quad, where those pixel
-		// offsets would be scaled by the layer transform twice (512px of
-		// texture became 271 scene units instead of ~45). Use a layer-pixel
-		// quad with localToScreen instead, exactly like WE's layer effect.
+	    } else if (layerSpaceVertex) {
+		// Layer-space vertex modes (stock skew and custom spin MODE=1)
+		// offset positions in layer pixels. The final pass normally uses a
+		// scene-space quad, where those pixel offsets would be scaled by the
+		// layer transform twice. Use the layer-pixel quad with localToScreen
+		// instead, matching WE's layer-effect geometry. The spin center
+		// conversion is an empirical adaptation, not a captured WE rule.
 		spacePosition = this->getLocalSpacePosition ();
 		projection = &this->m_localToScreen;
 		inverseProjection = &this->m_screenToLocal;
@@ -1185,6 +1198,8 @@ void CImage::render () {
 	if (std::next (cur) == end) {
 	    glColorMask (true, true, true, false);
 	}
+
+	(*cur)->setLayerSpaceSize (this->m_size);
 
 	if ((*cur)->isStockSkewVertexPass () && std::next (cur) == end && !this->getImage ().model->fullscreen
 	    && !this->m_hasPuppetMesh) {
@@ -1392,6 +1407,12 @@ void CImage::uploadGeometryBuffers (const glm::vec2& size) {
 				     size.x, 0.0f, 0.0f, 0.0f, size.y, 0.0f, size.x, size.y, 0.0f };
     glBindBuffer (GL_ARRAY_BUFFER, this->m_localSpacePosition);
     glBufferData (GL_ARRAY_BUFFER, sizeof (localSpacePosition), localSpacePosition, GL_DYNAMIC_DRAW);
+
+    // Layer-pixel quad for intermediate vertex-effect passes. Local Y grows
+    // downward (m_localToScreen applies the presentation flip), so the ortho
+    // window puts local (0,0) at the top of the layer target.
+    this->m_modelViewProjectionLocal = glm::ortho<float> (0.0f, size.x, size.y, 0.0f, -1.0f, 1.0f);
+    this->m_modelViewProjectionLocalInverse = glm::inverse (this->m_modelViewProjectionLocal);
 
     glBindBuffer (GL_ARRAY_BUFFER, this->m_texcoordCopy);
     glBufferData (GL_ARRAY_BUFFER, sizeof (texcoordCopy), texcoordCopy, GL_DYNAMIC_DRAW);

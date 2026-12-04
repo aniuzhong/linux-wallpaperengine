@@ -420,6 +420,7 @@ void EffectChain::render (const std::shared_ptr<const TextureProvider>& input) {
 	pass->setTextureReductionScale (reductionScale);
 	pass->setPosition (layerSpace ? this->m_layerSpacePositionBuffer : this->m_positionBuffer);
 	pass->setTexCoord (this->m_texCoordBuffer);
+	pass->setLayerSpaceSize (this->m_size);
 
 	const glm::mat4* projection = layerSpace ? &this->m_layerSpaceProjection : &this->m_identity;
 	const glm::mat4* projectionInverse = layerSpace ? &this->m_layerSpaceProjectionInverse : &this->m_identity;

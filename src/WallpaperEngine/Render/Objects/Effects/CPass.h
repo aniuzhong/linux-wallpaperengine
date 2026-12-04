@@ -69,6 +69,8 @@ public:
      * material's own value), used to read the stock skew transforms.
      */
     [[nodiscard]] float getResolvedConstantFloat (const std::string& name, float fallback = 0.0f) const;
+    [[nodiscard]] glm::vec2
+    getResolvedConstantVec2 (const std::string& name, const glm::vec2& fallback = glm::vec2 (0.0f)) const;
     /** Whether this pass expects layer-space (pixel) vertex positions. */
     [[nodiscard]] bool usesLayerSpaceVertex () const { return this->m_layerSpaceVertex; }
     /**
@@ -77,6 +79,8 @@ public:
      * layer-space vertex effects are not mistaken for the deferred skew.
      */
     [[nodiscard]] bool isStockSkewVertexPass () const { return this->m_stockSkewVertexPass; }
+    /** Logical layer size used to convert normalized position uniforms. */
+    void setLayerSpaceSize (const glm::vec2& size);
     [[nodiscard]] std::optional<std::reference_wrapper<std::string>> getTarget () const;
     [[nodiscard]] Render::Shaders::Shader* getShader () const;
     [[nodiscard]] GLuint getProgramID () const;
@@ -172,6 +176,8 @@ private:
     void setupShaders ();
     void setupShaderVariables ();
     void setupUniforms ();
+    /** Shared lookup for getResolvedConstantFloat/Vec2 (override then material). */
+    [[nodiscard]] const DynamicValue* findResolvedConstant (const std::string& name) const;
     /** Applies usershadervalues and material constants; overrides are applied separately. */
     void applyShaderConstants ();
     /**
@@ -241,10 +247,21 @@ private:
     std::map<std::string, ReferenceUniformEntry*> m_referenceUniforms = {};
     BlendingMode m_blendingmode = BlendingMode_Normal;
     bool m_isCompositionPass = false;
-    /** Stock skew vertex mode offsets positions in layer pixels. */
+    /** Layer-space vertex modes handled here (stock skew and custom spin MODE=1). */
     bool m_layerSpaceVertex = false;
     /** Exact shader/mode identity of the pass deferred to composite time. */
     bool m_stockSkewVertexPass = false;
+    /** Exact shader/mode identity of the vertex-mode spin pass. */
+    bool m_spinVertexPass = false;
+    /** Logical layer size used to map normalized position uniforms to pixels. */
+    glm::vec2 m_layerSpaceSize = { 0.0f, 0.0f };
+    /**
+     * g_SpinCenter converted from normalized layer coordinates to layer pixels.
+     * This adapts the workshop spin shader to this engine's pixel-space quad.
+     * Whether WE itself scales `"position":true` uniforms has not been captured
+     * yet; keep the conversion local to the draw that needs it.
+     */
+    glm::vec2 m_spinCenter = { 0.0f, 0.0f };
     /** Converts input texels to render-target texels for g_TextureReductionScale. */
     float m_textureReductionScale = 1.0f;
     /** Non-null while a pass needs a logical resolution instead of the input texture's. */

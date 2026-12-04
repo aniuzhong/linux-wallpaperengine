@@ -43,9 +43,10 @@ class CPass;
  * Passes with an explicit effect target are fullscreen clip-space resamples,
  * exactly like WE's offscreen effect passes. Passes that write back to the
  * layer use a layer-space quad with an ortho projection: WE's final effect
- * pass expects pixel positions, so the stock skew's vertex mode can address
- * layer pixels and the chain stays independent from the scene transform.
- * Other vertex effects remain clip-space until they get their own handling.
+ * pass expects pixel positions, so stock skew and custom spin MODE=1 vertex
+ * modes can address layer pixels and the chain stays independent from the
+ * scene transform. Other vertex effects remain clip-space until they get
+ * their own handling.
  *
  * The stock skew vertex pass is special-cased: a full-height shear cannot fit
  * inside the layer-sized target (it would clip the offset half of the text).

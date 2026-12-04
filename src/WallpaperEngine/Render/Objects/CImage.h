@@ -134,6 +134,9 @@ private:
     /** Local layer pixels (0..m_size) to clip space, including rotation/parallax */
     glm::mat4 m_localToScreen = glm::mat4 (1.0f);
     glm::mat4 m_screenToLocal = glm::mat4 (1.0f);
+    /** Local layer pixels (0..m_size, Y down) to layer-FBO clip space. */
+    glm::mat4 m_modelViewProjectionLocal = glm::mat4 (1.0f);
+    glm::mat4 m_modelViewProjectionLocalInverse = glm::mat4 (1.0f);
     glm::mat4 m_modelViewProjectionPassInverse = {};
     glm::mat4 m_modelViewProjectionCopyInverse = {};
 

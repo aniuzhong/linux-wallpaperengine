@@ -533,6 +533,15 @@ void CPass::render () {
     // set the VAO for now
     glBindVertexArray (this->m_vao);
 
+    if (this->m_spinVertexPass) {
+	// `center` is a normalized (0..1) position property in the effect JSON,
+	// while this engine's layer-space quad is in layer pixels. Convert it for
+	// the draw. NOTE: this is an empirical adaptation for workshop spin
+	// shaders; WE's exact handling of `"position":true` uniforms still needs
+	// a capture to confirm (see CPass.h).
+	this->m_spinCenter = this->getResolvedConstantVec2 ("center", glm::vec2 (0.5f)) * this->m_layerSpaceSize;
+    }
+
     const auto& debug = this->getContext ().getApp ().getContext ().settings.render.debug;
     if (debug.passLog) {
 	sLog.out (
@@ -635,23 +644,35 @@ void CPass::setTextureReductionScale (float scale) { this->m_textureReductionSca
 
 const MaterialPass& CPass::getPass () const { return this->m_pass; }
 
-float CPass::getResolvedConstantFloat (const std::string& name, float fallback) const {
+const DynamicValue* CPass::findResolvedConstant (const std::string& name) const {
     const auto overrideIt = this->m_override.constants.find (name);
 
     if (overrideIt != this->m_override.constants.end () && overrideIt->second != nullptr
 	&& overrideIt->second->value != nullptr) {
-	return overrideIt->second->value->getFloat ();
+	return overrideIt->second->value.get ();
     }
 
     const auto materialIt = this->m_pass.constants.find (name);
 
     if (materialIt != this->m_pass.constants.end () && materialIt->second != nullptr
 	&& materialIt->second->value != nullptr) {
-	return materialIt->second->value->getFloat ();
+	return materialIt->second->value.get ();
     }
 
-    return fallback;
+    return nullptr;
 }
+
+float CPass::getResolvedConstantFloat (const std::string& name, float fallback) const {
+    const DynamicValue* value = this->findResolvedConstant (name);
+    return value != nullptr ? value->getFloat () : fallback;
+}
+
+glm::vec2 CPass::getResolvedConstantVec2 (const std::string& name, const glm::vec2& fallback) const {
+    const DynamicValue* value = this->findResolvedConstant (name);
+    return value != nullptr ? value->getVec2 () : fallback;
+}
+
+void CPass::setLayerSpaceSize (const glm::vec2& size) { this->m_layerSpaceSize = size; }
 
 std::optional<std::reference_wrapper<std::string>> CPass::getTarget () const { return this->m_target; }
 
@@ -746,8 +767,10 @@ void CPass::setupShaders () {
     // Stock skew's "Vertex" mode offsets positions in layer pixels. The effect
     // chain selects a layer-space quad + ortho projection for that pass so the
     // shader's g_Texture0Resolution-based offsets land in the right space.
-    // Other passes stay clip-space: several stock shaders (blur/godrays/etc.)
-    // write gl_Position directly from a_Position and require -1..1 geometry.
+    // Custom spin shaders expose a similar MODE=1 vertex path (the stock spin
+    // shader is UV-only and has no MODE). Other passes stay clip-space: several
+    // stock shaders (blur/godrays/etc.) write gl_Position directly from
+    // a_Position and require -1..1 geometry.
     const auto overrideMode = this->m_override.combos.find ("MODE");
     const auto materialMode = this->m_combos.find ("MODE");
     const int mode = overrideMode != this->m_override.combos.end ()
@@ -755,7 +778,11 @@ void CPass::setupShaders () {
 	: (materialMode != this->m_combos.end () ? materialMode->second : 0);
 
     this->m_stockSkewVertexPass = shaderName == "effects/skew" && mode == 1;
-    this->m_layerSpaceVertex = this->m_stockSkewVertexPass;
+    // Stock effects/spin has no MODE; this deliberately targets workshop copies
+    // that add a vertex-mode branch (for example workshop/2124659697/effects/spin
+    // used by 2348914357).
+    this->m_spinVertexPass = (shaderName == "effects/spin" || shaderName.ends_with ("/spin")) && mode == 1;
+    this->m_layerSpaceVertex = this->m_stockSkewVertexPass || this->m_spinVertexPass;
 
     this->m_shader = std::make_unique<Render::Shaders::Shader> (
 	this->m_renderable.getAssetLocator (), shaderName, this->m_combos, this->m_override.combos, passTextures,
@@ -831,6 +858,17 @@ void CPass::setupShaders () {
     // an effect's "alpha" constant is clobbered by the layer's alpha, which
     // makes opacity effects (text and image) ignore their slider.
     this->applyOverrideConstants ();
+
+    // Vertex-mode spin rotates layer-pixel positions around its `center`
+    // property, but the effect JSON stores that property in normalized layer
+    // coordinates. Rebind the uniform to the per-draw pixel-space value instead
+    // of feeding the raw 0..1 pair to the shader. render() refreshes it before
+    // the uniform is uploaded; this also replaces the entry bound by
+    // applyOverrideConstants above.
+    if (this->m_spinVertexPass) {
+	this->addUniform ("g_SpinCenter", &this->m_spinCenter);
+    }
+
     // setup attributes too
     this->setupAttributes ();
     // get information from the program, like uniforms, etc
